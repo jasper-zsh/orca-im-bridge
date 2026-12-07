@@ -1,4 +1,5 @@
 export * from './logger.js';
+export * from './utils/index.js';
 export * from './config/index.js';
 export * from './adapters/index.js';
 export * from './adapters/wecom/index.js';

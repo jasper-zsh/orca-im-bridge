@@ -24,6 +24,8 @@ export const WeComAdapterConfigSchema = z.object({
   fallbackRetentionMs: z.number().int().positive().optional(),
   maxReplyTokens: z.number().int().positive().optional(),
   dedupeTtlMs: z.number().int().positive().optional(),
+  maxMarkdownBytes: z.number().int().min(64).optional(),
+  chunkDelayMs: z.number().int().min(0).optional(),
 });
 
 export const WebhookFiltersSchema = z.object({
@@ -184,7 +186,9 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
       env.WECOM_BOT_SECRET ||
       env.WECOM_WS_URL ||
       env.WECOM_RESPONSE_URL_TTL_MS ||
-      env.WECOM_RESPOND_MSG_TTL_MS,
+      env.WECOM_RESPOND_MSG_TTL_MS ||
+      env.WECOM_MAX_MARKDOWN_BYTES ||
+      env.WECOM_CHUNK_DELAY_MS,
   );
 
   if (existingWeCom || hasWeComEnv) {
@@ -196,6 +200,10 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
     if (responseUrlTtl !== undefined) wecom.responseUrlTtlMs = responseUrlTtl;
     const respondMsgTtl = parseOptionalInt(env.WECOM_RESPOND_MSG_TTL_MS, 'WECOM_RESPOND_MSG_TTL_MS');
     if (respondMsgTtl !== undefined) wecom.respondMsgTtlMs = respondMsgTtl;
+    const maxMarkdownBytes = parseOptionalInt(env.WECOM_MAX_MARKDOWN_BYTES, 'WECOM_MAX_MARKDOWN_BYTES');
+    if (maxMarkdownBytes !== undefined) wecom.maxMarkdownBytes = maxMarkdownBytes;
+    const chunkDelayMs = parseOptionalInt(env.WECOM_CHUNK_DELAY_MS, 'WECOM_CHUNK_DELAY_MS');
+    if (chunkDelayMs !== undefined) wecom.chunkDelayMs = chunkDelayMs;
     existingAdapters.wecom = wecom;
   }
   merged.adapters = existingAdapters;

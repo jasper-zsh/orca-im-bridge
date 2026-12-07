@@ -24,10 +24,12 @@ flowchart LR
 ### 核心特性
 
 - **无需公网 IP、域名或手动 AES 加解密**：基于 `@wecom/aibot-node-sdk`，仅凭 `BotID` + `Secret` 建立 WebSocket 长连接。
-- **企业微信三层回复降级通道**：
+- **企业微信三层回复降级通道与多分片顺序投递**：
   1. `response_url`（回调中的临时回复链接，有效期内单次优先使用）
   2. `aibot_respond_msg`（通过长连接 `wsClient.replyStream(..., true)` 透传 `req_id` 回复）
   3. `aibot_send_msg`（当上下文凭据已使用或过期时，自动降级为 `wsClient.sendMessage(chatId, ...)` 主动推送）
+  - 当长消息拆分为多个分片时，第 1 片沿用上述三层回复链路发送，后续第 `2..N` 片按顺序通过 `aibot_send_msg` 投递（并在结果中返回 `chunkCount`、`deliveryMethods` 与 `messageIds` 元数据）。
+- **表格安全的 UTF-8 Markdown 自动分片**：自动按 UTF-8 字节长度（默认 `4000` 字节，在企业微信 `4096` 字节上限内留有安全余量，尤其适配每个汉字占 3 字节的中文长报表）切分出站消息。支持小表格整体保留、大表格按行边界切分并自动重复表头与分隔行、代码块围栏自动闭合与重开、防止孤立表头或悬空标题，以及超长单行在有效 UTF-8 字符/字素边界安全切分。
 - **可扩展多适配器注册表（`src/adapters/`）**：通过统一的 `IMAdapter` 接口与 `AdapterRegistry`，新增个人微信、飞书、钉钉等适配器时无需修改 Webhook 转发器或 MCP Server。
 - **适配 Orca `webhook.call` 的扁平 JSON**：顶层字段包含 `adapter`、`chat_id`、`chat_type`、`sender_id`、`reply_token`、`text`、`message_id`、`subject`，直接支持 Orca 的 `where=`、`pick=` 与 `subject-from=` 过滤。
 - **极简 MCP 工具集**：仅暴露 4 个精简工具（`im_send_message`、`im_reply_message`、`im_list_chats`、`im_bridge_status`），尽量降低 Agent 上下文 Token 消耗。
@@ -79,6 +81,9 @@ node dist/cli.js bridge --config /path/to/config.json
 ```bash
 export WECOM_BOT_ID="your-wecom-bot-id"
 export WECOM_BOT_SECRET="your-wecom-bot-secret"
+# 可选的企业微信分片配置（默认 4000 UTF-8 字节上限，分片间隔 150ms）
+# export WECOM_MAX_MARKDOWN_BYTES="4000"
+# export WECOM_CHUNK_DELAY_MS="150"
 export ORCA_WEBHOOK_URL="https://your-orca-webhook-url"
 export BRIDGE_CONTROL_HOST="127.0.0.1"
 export BRIDGE_CONTROL_PORT="4190"

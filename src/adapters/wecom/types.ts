@@ -53,10 +53,13 @@ export interface WeComAdapterOptions {
   fallbackRetentionMs?: number;
   maxReplyTokens?: number;
   dedupeTtlMs?: number;
+  maxMarkdownBytes?: number;
+  chunkDelayMs?: number;
   logger?: AppLogger;
   wsClientFactory?: (options: WSClientOptions) => WeComWsClientLike;
   fetchFn?: typeof fetch;
   nowFn?: () => number;
+  sleepFn?: (ms: number) => Promise<void>;
 }
 
 export type WeComInboundFrame = WsFrame<BaseMessage>;

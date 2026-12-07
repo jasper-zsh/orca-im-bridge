@@ -12,6 +12,7 @@ import { ControlHttpServer } from '../src/control/server.js';
 import { AppLogger } from '../src/logger.js';
 import { createImBridgeMcpServer } from '../src/mcp/server.js';
 import { ChatStore } from '../src/store/chat-store.js';
+import { utf8ByteLength } from '../src/utils/markdown-chunker.js';
 import { WebhookForwarder, type OrcaWebhookPayload } from '../src/webhook/index.js';
 
 class IntegrationMockWeComWs implements WeComWsClientLike {
@@ -133,6 +134,7 @@ describe('Control HTTP API + MCP Server End-to-End Integration', () => {
     const wecomAdapter = new WeComAdapter({
       botId: 'bot-e2e',
       secret: 'sec-e2e',
+      chunkDelayMs: 0,
       logger: silentLogger,
       wsClientFactory: () => mockWs,
     });
@@ -355,5 +357,72 @@ describe('Control HTTP API + MCP Server End-to-End Integration', () => {
       },
     });
     expect(missingTargetReply.isError).toBe(true);
+
+    // 8. Multi-chunk long CJK Markdown table reply via MCP im_reply_message
+    mockWs.emitEvent('message', {
+      cmd: 'aibot_msg_callback',
+      headers: { req_id: 'req-e2e-long' },
+      body: {
+        msgid: 'msg-e2e-long',
+        aibotid: 'bot-e2e',
+        chatid: 'wrOpsGroup',
+        chattype: 'group',
+        from: { userid: 'bob' },
+        response_url: wecomResponseUrl,
+        msgtype: 'text',
+        text: { content: '@bot send weekly table' },
+      } as BaseMessage,
+    });
+
+    await vi.waitFor(() => {
+      expect(webhookPayloads).toHaveLength(2);
+    });
+
+    mockWs.sendMessageCalls.length = 0;
+    responseUrlBodies.length = 0;
+
+    const longMarkdownReport = [
+      '# 周报汇总',
+      '',
+      '| 模块 | 负责人 | 周报详情与核心进展 |',
+      '| --- | --- | --- |',
+      ...Array.from(
+        { length: 45 },
+        (_, idx) => `| 子系统-${idx + 1} | 张三 | 第${idx + 1}周完成企业微信长消息分片与表格表头自动延续测试验证 |`,
+      ),
+    ].join('\n');
+    expect(utf8ByteLength(longMarkdownReport)).toBeGreaterThan(4096);
+
+    const longReplyCall = await mcpClient.callTool({
+      name: 'im_reply_message',
+      arguments: {
+        reply_token: webhookPayloads[1]!.reply_token,
+        text: longMarkdownReport,
+      },
+    });
+    expect(longReplyCall.isError).toBeFalsy();
+    const parsedLongReply = parseToolResultJson<{
+      ok: boolean;
+      deliveryMethod: string;
+      chunkCount?: number;
+      deliveryMethods?: string[];
+    }>(longReplyCall);
+
+    expect(parsedLongReply.ok).toBe(true);
+    expect(parsedLongReply.deliveryMethod).toBe('response_url');
+    expect(parsedLongReply.chunkCount).toBeGreaterThan(1);
+    expect(responseUrlBodies).toHaveLength(1);
+    expect(mockWs.sendMessageCalls).toHaveLength(parsedLongReply.chunkCount! - 1);
+
+    const firstBody = JSON.parse(responseUrlBodies[0]!) as { markdown: { content: string } };
+    expect(utf8ByteLength(firstBody.markdown.content)).toBeLessThanOrEqual(4000);
+    for (const sent of mockWs.sendMessageCalls) {
+      expect(sent.chatId).toBe('wrOpsGroup');
+      expect(sent.body.msgtype).toBe('markdown');
+      if (sent.body.msgtype === 'markdown') {
+        expect(utf8ByteLength(sent.body.markdown.content)).toBeLessThanOrEqual(4000);
+        expect(sent.body.markdown.content).toContain('| 模块 | 负责人 | 周报详情与核心进展 |\n| --- | --- | --- |');
+      }
+    }
   });
 });
