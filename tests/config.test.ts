@@ -2,7 +2,41 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { loadBridgeConfig, loadMcpClientConfig } from '../src/config/index.js';
+import { DEFAULT_CONTROL_PORT, loadBridgeConfig, loadMcpClientConfig } from '../src/config/index.js';
+import { DEFAULT_CONTROL_PORT as PACKAGE_DEFAULT_CONTROL_PORT } from '../src/index.js';
+
+const WHATWG_FETCH_BAD_PORTS = new Set<number>([
+  1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137,
+  139, 143, 161, 179, 389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540,
+  548, 554, 556, 563, 587, 601, 636, 989, 990, 993, 995, 1719, 1720, 1723, 2049,
+  3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697,
+  10080,
+]);
+
+function collectErrorMessages(err: unknown, seen = new Set<unknown>()): string[] {
+  if (err === null || err === undefined || seen.has(err)) {
+    return [];
+  }
+  seen.add(err);
+  if (typeof err !== 'object') {
+    return [String(err)];
+  }
+
+  const messages: string[] = [];
+  if ('message' in err && typeof (err as { message?: unknown }).message === 'string') {
+    messages.push((err as { message: string }).message);
+  }
+  if ('cause' in err) {
+    messages.push(...collectErrorMessages((err as { cause?: unknown }).cause, seen));
+  }
+  if ('errors' in err && Array.isArray((err as { errors?: unknown[] }).errors)) {
+    for (const nested of (err as { errors: unknown[] }).errors) {
+      messages.push(...collectErrorMessages(nested, seen));
+    }
+  }
+  return messages;
+}
 
 const tempDirs: string[] = [];
 
@@ -20,7 +54,7 @@ describe('config loader', () => {
       cfgPath,
       JSON.stringify({
         defaultAdapter: 'wecom',
-        control: { host: '127.0.0.1', port: 4190 },
+        control: { host: '127.0.0.1', port: 14190 },
         adapters: {
           wecom: { enabled: true, botId: 'file-bot', secret: 'file-sec' },
         },
@@ -79,7 +113,7 @@ describe('config loader', () => {
 
   it('resolves MCP client config from options and environment variables', () => {
     const def = loadMcpClientConfig({ env: {} });
-    expect(def.bridgeUrl).toBe('http://127.0.0.1:4190');
+    expect(def.bridgeUrl).toBe('http://127.0.0.1:14190');
     expect(def.timeoutMs).toBe(15_000);
 
     const fromEnv = loadMcpClientConfig({
@@ -164,5 +198,32 @@ describe('config loader', () => {
         },
       }),
     ).toThrow(/Invalid integer for WECOM_MAX_MARKDOWN_BYTES/);
+  });
+
+  it('defaults control port to 14190 and avoids WHATWG Fetch blocked ports', async () => {
+    expect(DEFAULT_CONTROL_PORT).toBe(14190);
+    expect(PACKAGE_DEFAULT_CONTROL_PORT).toBe(DEFAULT_CONTROL_PORT);
+    expect(WHATWG_FETCH_BAD_PORTS.has(4190)).toBe(true);
+    expect(WHATWG_FETCH_BAD_PORTS.has(DEFAULT_CONTROL_PORT)).toBe(false);
+
+    const emptyDir = await mkdtemp(join(tmpdir(), 'orca-im-bridge-empty-'));
+    tempDirs.push(emptyDir);
+
+    const bridgeCfg = loadBridgeConfig({ cwd: emptyDir, env: {} });
+    expect(bridgeCfg.control.port).toBe(14190);
+
+    const mcpCfg = loadMcpClientConfig({ env: {} });
+    expect(mcpCfg.bridgeUrl).toBe('http://127.0.0.1:14190');
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${DEFAULT_CONTROL_PORT}/health`, {
+        signal: AbortSignal.timeout(1000),
+      });
+      await res.body?.cancel();
+      expect(res.status).toBeGreaterThanOrEqual(100);
+    } catch (error) {
+      const messages = collectErrorMessages(error);
+      expect(messages.join(' | ')).not.toMatch(/bad port/i);
+    }
   });
 });
