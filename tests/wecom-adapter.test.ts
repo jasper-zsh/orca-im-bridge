@@ -1,8 +1,13 @@
 import type { BaseMessage, SendMsgBody, WSClientEventMap, WsFrame, WsFrameHeaders } from '@wecom/aibot-node-sdk';
 import { describe, expect, it, vi } from 'vitest';
 import { BridgeError, type InboundMessage } from '../src/adapters/types.js';
-import { WeComAdapter, type WeComWsClientLike } from '../src/adapters/wecom/index.js';
+import {
+  DEFAULT_WECOM_MAX_MARKDOWN_BYTES,
+  WeComAdapter,
+  type WeComWsClientLike,
+} from '../src/adapters/wecom/index.js';
 import { AppLogger } from '../src/logger.js';
+import { utf8ByteLength } from '../src/utils/markdown-chunker.js';
 
 class MockWeComWsClient implements WeComWsClientLike {
   isConnected = false;
@@ -469,6 +474,247 @@ describe('WeComAdapter', () => {
       accountId: 'real-sdk-bot',
       connected: false,
       state: 'stopped',
+      details: {
+        cachedReplyTokens: 0,
+        maxMarkdownBytes: DEFAULT_WECOM_MAX_MARKDOWN_BYTES,
+      },
     });
+  });
+
+  it('chunks long Markdown tables sequentially on send() with inter-chunk delay and preserves single-chunk result shape', async () => {
+    const mockWs = new MockWeComWsClient();
+    const sleepCalls: number[] = [];
+    let sendSeq = 0;
+    mockWs.sendMessageImpl = async () => {
+      sendSeq += 1;
+      return { headers: { req_id: `send-seq-${sendSeq}` }, errcode: 0, errmsg: 'ok' };
+    };
+
+    const adapter = new WeComAdapter({
+      botId: 'bot-1',
+      secret: 'sec-1',
+      maxMarkdownBytes: 180,
+      chunkDelayMs: 75,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      logger: silentLogger,
+      wsClientFactory: () => mockWs,
+    });
+    await adapter.start();
+
+    // Single-chunk send preserves exact legacy SendResult shape and performs no sleep
+    const shortRes = await adapter.send({ chatId: 'wrGroup1' }, { text: 'short ok' });
+    expect(shortRes).toEqual({
+      ok: true,
+      adapter: 'wecom',
+      chatId: 'wrGroup1',
+      deliveryMethod: 'aibot_send_msg',
+      messageId: 'send-seq-1',
+    });
+    expect(sleepCalls).toEqual([]);
+
+    // Multi-chunk table send
+    const longTable = [
+      '| 任务 | 状态 | 说明 |',
+      '| --- | --- | --- |',
+      ...Array.from({ length: 8 }, (_, i) => `| 任务${i + 1} | 完成 | 中文详情记录行_${i + 1} |`),
+    ].join('\n');
+
+    const longRes = await adapter.send({ chatId: 'wrGroup1' }, { text: longTable });
+    expect(longRes.chunkCount).toBeGreaterThan(1);
+    expect(mockWs.sendMessageCalls).toHaveLength(1 + longRes.chunkCount!);
+    const deliveredChunks = mockWs.sendMessageCalls.slice(1).map((call) => call.body);
+    expect(sleepCalls).toEqual(Array(longRes.chunkCount! - 1).fill(75));
+
+    for (const body of deliveredChunks) {
+      expect(body.msgtype).toBe('markdown');
+      if (body.msgtype === 'markdown') {
+        expect(utf8ByteLength(body.markdown.content)).toBeLessThanOrEqual(180);
+        expect(body.markdown.content).toContain('| 任务 | 状态 | 说明 |\n| --- | --- | --- |');
+      }
+    }
+
+    expect(longRes).toEqual({
+      ok: true,
+      adapter: 'wecom',
+      chatId: 'wrGroup1',
+      deliveryMethod: 'aibot_send_msg',
+      messageId: 'send-seq-2',
+      chunkCount: longRes.chunkCount,
+      deliveryMethods: Array(longRes.chunkCount!).fill('aibot_send_msg'),
+      messageIds: Array.from({ length: longRes.chunkCount! }, (_, idx) => `send-seq-${idx + 2}`),
+    });
+  });
+
+  it('sends chunk 1 via response_url (or aibot_respond_msg fallback) and chunks 2..N sequentially via aibot_send_msg on reply()', async () => {
+    const mockWs = new MockWeComWsClient();
+    const fetchCalls: Array<{ url: string; content: string }> = [];
+    let failResponseUrl = false;
+    const sleepCalls: number[] = [];
+    let sendSeq = 0;
+
+    mockWs.sendMessageImpl = async () => {
+      sendSeq += 1;
+      return { headers: { req_id: `ws-msg-${sendSeq}` }, errcode: 0, errmsg: 'ok' };
+    };
+
+    const adapter = new WeComAdapter({
+      botId: 'bot-1',
+      secret: 'sec-1',
+      maxMarkdownBytes: 180,
+      chunkDelayMs: 50,
+      sleepFn: async (ms) => {
+        sleepCalls.push(ms);
+      },
+      fetchFn: async (input, init) => {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { markdown?: { content?: string } };
+        fetchCalls.push({ url: String(input), content: parsed.markdown?.content ?? '' });
+        if (failResponseUrl) {
+          return new Response(JSON.stringify({ errcode: 40008, errmsg: 'expired' }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ errcode: 0, errmsg: 'ok' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+      logger: silentLogger,
+      wsClientFactory: () => mockWs,
+    });
+
+    const received: InboundMessage[] = [];
+    adapter.onMessage((msg) => {
+      received.push(msg);
+    });
+    await adapter.start();
+
+    const emitInbound = (msgid: string, reqId: string, responseUrl: string) => {
+      mockWs.emitEvent('message', {
+        cmd: 'aibot_msg_callback',
+        headers: { req_id: reqId },
+        body: {
+          msgid,
+          aibotid: 'bot-1',
+          chatid: 'wrHemoryGroup',
+          chattype: 'group',
+          from: { userid: 'hemi' },
+          response_url: responseUrl,
+          msgtype: 'text',
+          text: { content: 'report' },
+        } as BaseMessage,
+      });
+    };
+
+    const longReport = [
+      '| 日期 | 新增记忆 | 摘要 |',
+      '| --- | --- | --- |',
+      ...Array.from({ length: 6 }, (_, i) => `| 2026-12-0${i + 1} | ${i + 3} 条 | 中文统计报告条目_${i + 1} |`),
+    ].join('\n');
+
+    // Case 1: chunk 1 via response_url, chunks 2..N via aibot_send_msg
+    emitInbound('m-multi-1', 'req-multi-1', 'https://qyapi.weixin.qq.com/resp/1');
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+
+    const res1 = await adapter.reply(received[0]!.replyToken, { text: longReport });
+    expect(res1.chunkCount).toBeGreaterThan(1);
+    expect(fetchCalls).toHaveLength(1);
+    expect(mockWs.replyStreamCalls).toHaveLength(0);
+    expect(mockWs.sendMessageCalls).toHaveLength(res1.chunkCount! - 1);
+    expect(res1.deliveryMethod).toBe('response_url');
+    expect(res1.deliveryMethods).toEqual([
+      'response_url',
+      ...Array(res1.chunkCount! - 1).fill('aibot_send_msg'),
+    ]);
+    expect(res1.messageIds).toEqual(
+      Array.from({ length: res1.chunkCount! - 1 }, (_, i) => `ws-msg-${i + 1}`),
+    );
+    expect(sleepCalls).toEqual(Array(res1.chunkCount! - 1).fill(50));
+    expect(utf8ByteLength(fetchCalls[0]!.content)).toBeLessThanOrEqual(180);
+
+    // Case 2: response_url fails -> chunk 1 via aibot_respond_msg, chunks 2..N via aibot_send_msg
+    failResponseUrl = true;
+    mockWs.sendMessageCalls.length = 0;
+    fetchCalls.length = 0;
+    sleepCalls.length = 0;
+    sendSeq = 0;
+
+    emitInbound('m-multi-2', 'req-multi-2', 'https://qyapi.weixin.qq.com/resp/2');
+    await vi.waitFor(() => expect(received).toHaveLength(2));
+
+    const res2 = await adapter.reply(received[1]!.replyToken, { text: longReport });
+    expect(fetchCalls).toHaveLength(1);
+    expect(mockWs.replyStreamCalls).toHaveLength(1);
+    expect(mockWs.replyStreamCalls[0]?.reqId).toBe('req-multi-2');
+    expect(mockWs.sendMessageCalls).toHaveLength(res2.chunkCount! - 1);
+    expect(res2.deliveryMethod).toBe('aibot_respond_msg');
+    expect(res2.deliveryMethods).toEqual([
+      'aibot_respond_msg',
+      ...Array(res2.chunkCount! - 1).fill('aibot_send_msg'),
+    ]);
+    expect(res2.messageIds).toEqual([
+      'req-multi-2',
+      ...Array.from({ length: res2.chunkCount! - 1 }, (_, i) => `ws-msg-${i + 1}`),
+    ]);
+
+    // Case 3: fail fast if WS disconnected on multi-chunk reply before consuming response_url
+    failResponseUrl = false;
+    fetchCalls.length = 0;
+    emitInbound('m-multi-3', 'req-multi-3', 'https://qyapi.weixin.qq.com/resp/3');
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    mockWs.disconnect();
+
+    await expect(adapter.reply(received[2]!.replyToken, { text: longReport })).rejects.toMatchObject({
+      code: 'ADAPTER_DISCONNECTED',
+      statusCode: 503,
+    });
+    expect(fetchCalls).toHaveLength(0);
+
+    // Case 4: mid-sequence failure reports failed chunk and delivered count
+    mockWs.connect();
+    let callCount = 0;
+    mockWs.sendMessageImpl = async () => {
+      callCount += 1;
+      if (callCount === 2) {
+        return { headers: { req_id: 'err-2' }, errcode: 50001, errmsg: 'rate limit' };
+      }
+      return { headers: { req_id: `ok-${callCount}` }, errcode: 0, errmsg: 'ok' };
+    };
+    await expect(adapter.send({ chatId: 'wrHemoryGroup' }, { text: longReport })).rejects.toThrow(
+      /chunk 2\/\d+ \(1 chunk\(s\) already delivered\)/,
+    );
+
+    // Case 5: multi-chunk reply when response_url and respond_msg are both absent/expired falls back to aibot_send_msg for all chunks
+    mockWs.sendMessageCalls.length = 0;
+    mockWs.replyStreamCalls.length = 0;
+    let fallbackSeq = 0;
+    mockWs.sendMessageImpl = async () => {
+      fallbackSeq += 1;
+      return { headers: { req_id: `fb-${fallbackSeq}` }, errcode: 0, errmsg: 'ok' };
+    };
+    mockWs.emitEvent('message', {
+      cmd: 'aibot_msg_callback',
+      headers: { req_id: '' },
+      body: {
+        msgid: 'm-multi-noctx',
+        aibotid: 'bot-1',
+        chatid: 'wrHemoryGroup',
+        chattype: 'group',
+        from: { userid: 'hemi' },
+        msgtype: 'text',
+        text: { content: 'fallback' },
+      } as BaseMessage,
+    });
+    await vi.waitFor(() => expect(received).toHaveLength(4));
+
+    const resFallbackAll = await adapter.reply(received[3]!.replyToken, { text: longReport });
+    expect(resFallbackAll.chunkCount).toBeGreaterThan(1);
+    expect(resFallbackAll.deliveryMethod).toBe('aibot_send_msg');
+    expect(resFallbackAll.deliveryMethods).toEqual(
+      Array(resFallbackAll.chunkCount!).fill('aibot_send_msg'),
+    );
+    expect(mockWs.sendMessageCalls).toHaveLength(resFallbackAll.chunkCount!);
   });
 });

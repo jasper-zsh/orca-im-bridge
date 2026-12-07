@@ -1,5 +1,6 @@
 import { WSClient, generateReqId, type BaseMessage, type WSClientEventMap, type WsFrame } from '@wecom/aibot-node-sdk';
 import { AppLogger } from '../../logger.js';
+import { chunkMarkdown, DEFAULT_MAX_MARKDOWN_BYTES } from '../../utils/markdown-chunker.js';
 import {
   BridgeError,
   type AdapterConnectionState,
@@ -13,11 +14,19 @@ import {
   type SendResult,
 } from '../types.js';
 import { normalizeWeComFrame, resolveWeComTarget } from './normalizer.js';
-import { WeComReplyCache } from './reply-cache.js';
+import { WeComReplyCache, type WeComReplyContext } from './reply-cache.js';
 import type { WeComAdapterOptions, WeComWsClientLike } from './types.js';
+
+export const DEFAULT_WECOM_MAX_MARKDOWN_BYTES = DEFAULT_MAX_MARKDOWN_BYTES;
+export const DEFAULT_WECOM_CHUNK_DELAY_MS = 150;
 
 const DEFAULT_DEDUPE_TTL_MS = 5 * 60_000;
 const MAX_DEDUPE_ENTRIES = 2000;
+
+const defaultSleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 
 /**
  * WeCom (企业微信智能机器人) adapter using the official WebSocket long-connection SDK.
@@ -32,7 +41,10 @@ export class WeComAdapter implements IMAdapter {
   private readonly replyCache: WeComReplyCache;
   private readonly fetchFn: typeof fetch;
   private readonly nowFn: () => number;
+  private readonly sleepFn: (ms: number) => Promise<void>;
   private readonly dedupeTtlMs: number;
+  private readonly maxMarkdownBytes: number;
+  private readonly chunkDelayMs: number;
   private readonly seenMessageIds = new Map<string, number>();
   private readonly listeners = new Set<InboundMessageHandler>();
 
@@ -103,7 +115,10 @@ export class WeComAdapter implements IMAdapter {
     this.logger = (options.logger ?? new AppLogger()).child('wecom');
     this.fetchFn = options.fetchFn ?? fetch;
     this.nowFn = options.nowFn ?? Date.now;
+    this.sleepFn = options.sleepFn ?? defaultSleep;
     this.dedupeTtlMs = options.dedupeTtlMs ?? DEFAULT_DEDUPE_TTL_MS;
+    this.maxMarkdownBytes = options.maxMarkdownBytes ?? DEFAULT_WECOM_MAX_MARKDOWN_BYTES;
+    this.chunkDelayMs = options.chunkDelayMs ?? DEFAULT_WECOM_CHUNK_DELAY_MS;
 
     this.replyCache = new WeComReplyCache({
       responseUrlTtlMs: options.responseUrlTtlMs,
@@ -167,10 +182,91 @@ export class WeComAdapter implements IMAdapter {
       );
     }
 
+    const chunks = this.prepareChunks(content.text);
+    if (chunks.length > 1 && !this.wsClient.isConnected) {
+      throw new BridgeError(
+        'ADAPTER_DISCONNECTED',
+        503,
+        'WeCom WebSocket client is not connected (required for multi-chunk reply continuation)',
+      );
+    }
+
+    const firstResult = await this.deliverFirstReplyChunk(replyToken, ctx, chunks[0]!, options);
+    if (chunks.length === 1) {
+      return firstResult;
+    }
+
+    const followUpTarget: OutboundTarget = {
+      chatId: firstResult.chatId,
+      chatType: options?.fallbackTarget?.chatType ?? ctx.chatType,
+    };
+    return this.sendSequentialChunks(
+      followUpTarget,
+      chunks,
+      1,
+      [firstResult.deliveryMethod],
+      firstResult.messageId ? [firstResult.messageId] : [],
+    );
+  }
+
+  async send(target: OutboundTarget, content: OutboundMessage): Promise<SendResult> {
+    if (!target.chatId || target.chatId.trim() === '') {
+      throw new BridgeError('INVALID_REQUEST', 400, 'Target chatId is required');
+    }
+    if (!this.wsClient.isConnected) {
+      throw new BridgeError(
+        'ADAPTER_DISCONNECTED',
+        503,
+        'WeCom WebSocket client is not connected',
+      );
+    }
+
+    const chunks = this.prepareChunks(content.text);
+    if (chunks.length === 1) {
+      return this.sendSingleChunk(target, chunks[0]!);
+    }
+
+    return this.sendSequentialChunks(target, chunks, 0, [], []);
+  }
+
+  status(): AdapterStatus {
+    const connected = Boolean(this.wsClient.isConnected);
+    const effectiveState: AdapterConnectionState = this.manualStop
+      ? 'stopped'
+      : connected && this.state === 'connecting'
+        ? 'connected'
+        : this.state;
+
+    return {
+      adapter: this.name,
+      accountId: this.accountId,
+      connected,
+      state: effectiveState,
+      ...(this.startedAt ? { startedAt: this.startedAt } : {}),
+      ...(this.lastEventAt ? { lastEventAt: this.lastEventAt } : {}),
+      ...(this.lastError ? { lastError: this.lastError } : {}),
+      details: {
+        cachedReplyTokens: this.replyCache.size(),
+        maxMarkdownBytes: this.maxMarkdownBytes,
+      },
+    };
+  }
+
+  private prepareChunks(text: string): string[] {
+    const chunks = chunkMarkdown(text, { maxBytes: this.maxMarkdownBytes });
+    return chunks.length > 0 ? chunks : [text];
+  }
+
+  private async deliverFirstReplyChunk(
+    replyToken: string,
+    ctx: WeComReplyContext,
+    chunkText: string,
+    options?: ReplyOptions,
+  ): Promise<SendResult> {
     if (this.replyCache.canUseResponseUrl(ctx) && ctx.responseUrl) {
       this.replyCache.markResponseUrlUsed(replyToken);
       try {
-        await this.postResponseUrl(ctx.responseUrl, content.text);
+        await this.postResponseUrl(ctx.responseUrl, chunkText);
         return {
           ok: true,
           adapter: this.name,
@@ -192,7 +288,7 @@ export class WeComAdapter implements IMAdapter {
         const ack = await this.wsClient.replyStream(
           { headers: { req_id: ctx.reqId } },
           streamId,
-          content.text,
+          chunkText,
           true,
         );
         this.assertAckSuccess(ack, 'aibot_respond_msg');
@@ -215,25 +311,65 @@ export class WeComAdapter implements IMAdapter {
       chatId: options?.fallbackTarget?.chatId ?? ctx.chatId,
       chatType: options?.fallbackTarget?.chatType ?? ctx.chatType,
     };
-    return this.send(fallbackTarget, content);
+    return this.sendSingleChunk(fallbackTarget, chunkText);
   }
 
-  async send(target: OutboundTarget, content: OutboundMessage): Promise<SendResult> {
-    if (!target.chatId || target.chatId.trim() === '') {
-      throw new BridgeError('INVALID_REQUEST', 400, 'Target chatId is required');
+  private async sendSequentialChunks(
+    target: OutboundTarget,
+    chunks: string[],
+    startIndex: number,
+    initialDeliveryMethods: string[],
+    initialMessageIds: string[],
+  ): Promise<SendResult> {
+    const deliveryMethods = [...initialDeliveryMethods];
+    const messageIds = [...initialMessageIds];
+
+    for (let i = startIndex; i < chunks.length; i += 1) {
+      if (i > 0 && this.chunkDelayMs > 0) {
+        await this.sleepFn(this.chunkDelayMs);
+      }
+      const result = await this.sendSingleChunk(target, chunks[i]!, i + 1, chunks.length);
+      deliveryMethods.push(result.deliveryMethod);
+      if (result.messageId) {
+        messageIds.push(result.messageId);
+      }
     }
+
+    const primaryMessageId = messageIds[0];
+    return {
+      ok: true,
+      adapter: this.name,
+      chatId: target.chatId,
+      deliveryMethod: deliveryMethods[0] ?? 'aibot_send_msg',
+      ...(primaryMessageId ? { messageId: primaryMessageId } : {}),
+      chunkCount: chunks.length,
+      deliveryMethods,
+      ...(messageIds.length > 0 ? { messageIds } : {}),
+    };
+  }
+
+  private async sendSingleChunk(
+    target: OutboundTarget,
+    content: string,
+    chunkIndex?: number,
+    totalChunks?: number,
+  ): Promise<SendResult> {
+    const isMultiChunk = totalChunks !== undefined && totalChunks > 1 && chunkIndex !== undefined;
     if (!this.wsClient.isConnected) {
+      const suffix = isMultiChunk
+        ? ` while sending chunk ${chunkIndex}/${totalChunks} (${chunkIndex - 1} chunk(s) already delivered)`
+        : '';
       throw new BridgeError(
         'ADAPTER_DISCONNECTED',
         503,
-        'WeCom WebSocket client is not connected',
+        `WeCom WebSocket client is not connected${suffix}`,
       );
     }
 
     try {
       const ack = await this.wsClient.sendMessage(target.chatId, {
         msgtype: 'markdown',
-        markdown: { content: content.text },
+        markdown: { content },
       });
       this.assertAckSuccess(ack, 'aibot_send_msg');
       return {
@@ -244,37 +380,28 @@ export class WeComAdapter implements IMAdapter {
         messageId: ack?.headers?.req_id,
       };
     } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      if (isMultiChunk) {
+        this.logger.error('WeCom multi-chunk send failed mid-sequence', {
+          chatId: target.chatId,
+          chunkIndex,
+          totalChunks,
+          deliveredChunks: chunkIndex - 1,
+          error: detail,
+        });
+        const code = error instanceof BridgeError ? error.code : 'UPSTREAM_ERROR';
+        const statusCode = error instanceof BridgeError ? error.statusCode : 502;
+        throw new BridgeError(
+          code,
+          statusCode,
+          `WeCom send failed on chunk ${chunkIndex}/${totalChunks} (${chunkIndex - 1} chunk(s) already delivered): ${detail}`,
+        );
+      }
       if (error instanceof BridgeError) {
         throw error;
       }
-      throw new BridgeError(
-        'UPSTREAM_ERROR',
-        502,
-        `WeCom send failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
+      throw new BridgeError('UPSTREAM_ERROR', 502, `WeCom send failed: ${detail}`);
     }
-  }
-
-  status(): AdapterStatus {
-    const connected = Boolean(this.wsClient.isConnected);
-    const effectiveState: AdapterConnectionState = this.manualStop
-      ? 'stopped'
-      : connected && this.state === 'connecting'
-        ? 'connected'
-        : this.state;
-
-    return {
-      adapter: this.name,
-      accountId: this.accountId,
-      connected,
-      state: effectiveState,
-      ...(this.startedAt ? { startedAt: this.startedAt } : {}),
-      ...(this.lastEventAt ? { lastEventAt: this.lastEventAt } : {}),
-      ...(this.lastError ? { lastError: this.lastError } : {}),
-      details: {
-        cachedReplyTokens: this.replyCache.size(),
-      },
-    };
   }
 
   private bindWsListeners(): void {

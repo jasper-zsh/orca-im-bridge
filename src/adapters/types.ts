@@ -32,6 +32,9 @@ export interface SendResult {
   chatId: string;
   deliveryMethod: string;
   messageId?: string;
+  chunkCount?: number;
+  messageIds?: string[];
+  deliveryMethods?: string[];
 }
 
 export interface ReplyOptions {

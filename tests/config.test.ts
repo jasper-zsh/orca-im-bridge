@@ -96,4 +96,73 @@ describe('config loader', () => {
       logLevel: 'info',
     });
   });
+
+  it('loads and validates WeCom chunking settings from JSON and env vars', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-im-bridge-chunk-cfg-'));
+    tempDirs.push(dir);
+    const cfgPath = join(dir, 'bridge.json');
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        adapters: {
+          wecom: {
+            enabled: true,
+            botId: 'bot-1',
+            secret: 'sec-1',
+            maxMarkdownBytes: 3800,
+            chunkDelayMs: 200,
+          },
+        },
+      }),
+      'utf8',
+    );
+
+    const fromFile = loadBridgeConfig({ configPath: cfgPath, env: {} });
+    expect(fromFile.adapters.wecom?.maxMarkdownBytes).toBe(3800);
+    expect(fromFile.adapters.wecom?.chunkDelayMs).toBe(200);
+
+    const overriddenByEnv = loadBridgeConfig({
+      configPath: cfgPath,
+      env: {
+        WECOM_MAX_MARKDOWN_BYTES: '4096',
+        WECOM_CHUNK_DELAY_MS: '0',
+      },
+    });
+    expect(overriddenByEnv.adapters.wecom?.maxMarkdownBytes).toBe(4096);
+    expect(overriddenByEnv.adapters.wecom?.chunkDelayMs).toBe(0);
+
+    expect(() =>
+      loadBridgeConfig({
+        cwd: tmpdir(),
+        env: {
+          WECOM_BOT_ID: 'b',
+          WECOM_BOT_SECRET: 's',
+          WECOM_MAX_MARKDOWN_BYTES: '32',
+        },
+      }),
+    ).toThrow(/Invalid bridge configuration/);
+
+    expect(() =>
+      loadBridgeConfig({
+        cwd: tmpdir(),
+        env: {
+          WECOM_BOT_ID: 'b',
+          WECOM_BOT_SECRET: 's',
+          WECOM_CHUNK_DELAY_MS: '-5',
+        },
+      }),
+    ).toThrow(/Invalid bridge configuration/);
+
+    expect(() =>
+      loadBridgeConfig({
+        cwd: tmpdir(),
+        env: {
+          WECOM_BOT_ID: 'b',
+          WECOM_BOT_SECRET: 's',
+          WECOM_MAX_MARKDOWN_BYTES: 'abc',
+        },
+      }),
+    ).toThrow(/Invalid integer for WECOM_MAX_MARKDOWN_BYTES/);
+  });
 });

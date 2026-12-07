@@ -94,6 +94,8 @@ async function runBridgeCommand(configPath?: string): Promise<void> {
         fallbackRetentionMs: wecomCfg.fallbackRetentionMs,
         maxReplyTokens: wecomCfg.maxReplyTokens,
         dedupeTtlMs: wecomCfg.dedupeTtlMs,
+        maxMarkdownBytes: wecomCfg.maxMarkdownBytes,
+        chunkDelayMs: wecomCfg.chunkDelayMs,
         logger,
       }),
     );

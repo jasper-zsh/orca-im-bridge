@@ -24,10 +24,12 @@ flowchart LR
 ### Key Design Choices
 
 - **No public IP, domain, or manual AES decryption**: Uses `@wecom/aibot-node-sdk` (`BotID` + `Secret` over WebSocket long-connection mode).
-- **3-tier WeCom reply fallback**:
+- **3-tier WeCom reply fallback & multi-chunk delivery**:
   1. `response_url` (temporary HTTP callback URL, single-use within TTL)
   2. `aibot_respond_msg` (`wsClient.replyStream(..., true)` using the inbound `req_id`)
   3. `aibot_send_msg` (`wsClient.sendMessage(chatId, ...)` proactive fallback when contextual channels expire or have already been used)
+  - When a long message splits into multiple chunks, chunk 1 uses the 3-tier reply chain above and continuation chunks (`2..N`) are sent sequentially via `aibot_send_msg` (preserving order and returning `chunkCount`, `deliveryMethods`, and `messageIds` metadata).
+- **Table-safe UTF-8 Markdown chunking**: Automatically splits outbound Markdown exceeding WeCom's UTF-8 byte ceiling (default `4000` bytes, safely under WeCom's `4096`-byte limit—critical for CJK characters at 3 bytes each). Keeps small tables intact, splits oversized tables strictly at row boundaries while repeating the header + separator row in every continuation chunk, closes/reopens fenced code blocks across chunks, avoids dangling headings/orphan headers, and safely splits oversized single lines on valid UTF-8 grapheme/codepoint boundaries.
 - **Adapter Registry (`src/adapters/`)**: Clean `IMAdapter` interface and `AdapterRegistry` allow adding future adapters (e.g., personal WeChat) without touching the webhook forwarder, chat store, or MCP tools.
 - **Orca-friendly flat webhook payload**: Top-level JSON fields (`adapter`, `chat_id`, `chat_type`, `sender_id`, `reply_token`, `text`, `message_id`, `subject`) work directly with Orca's `webhook.call` `where=`, `pick=`, and `subject-from=` filters.
 - **Minimal MCP token footprint**: Exposes only 4 focused tools (`im_send_message`, `im_reply_message`, `im_list_chats`, `im_bridge_status`).
@@ -80,7 +82,9 @@ cp config.example.json config.json
     "wecom": {
       "enabled": true,
       "botId": "your-wecom-bot-id",
-      "secret": "your-wecom-bot-secret"
+      "secret": "your-wecom-bot-secret",
+      "maxMarkdownBytes": 4000,
+      "chunkDelayMs": 150
     }
   },
   "webhooks": [
@@ -118,6 +122,9 @@ node dist/cli.js bridge --config /path/to/config.json
 ```bash
 export WECOM_BOT_ID="your-wecom-bot-id"
 export WECOM_BOT_SECRET="your-wecom-bot-secret"
+# Optional WeCom chunking overrides (defaults: 4000 UTF-8 bytes, 150ms delay)
+# export WECOM_MAX_MARKDOWN_BYTES="4000"
+# export WECOM_CHUNK_DELAY_MS="150"
 export ORCA_WEBHOOK_URL="https://your-orca-webhook-url"
 export BRIDGE_CONTROL_HOST="127.0.0.1"
 export BRIDGE_CONTROL_PORT="4190"

@@ -11,7 +11,9 @@
     "wecom": {
       "enabled": true,
       "botId": "your-wecom-bot-id",
-      "secret": "your-wecom-bot-secret"
+      "secret": "your-wecom-bot-secret",
+      "maxMarkdownBytes": 4000,
+      "chunkDelayMs": 150
     }
   },
   "webhooks": [
