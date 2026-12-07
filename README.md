@@ -75,7 +75,7 @@ cp config.example.json config.json
   "chatStorePath": ".orca-im-bridge/chats.json",
   "control": {
     "host": "127.0.0.1",
-    "port": 4190,
+    "port": 14190,
     "token": "replace-with-local-bearer-token"
   },
   "adapters": {
@@ -127,7 +127,7 @@ export WECOM_BOT_SECRET="your-wecom-bot-secret"
 # export WECOM_CHUNK_DELAY_MS="150"
 export ORCA_WEBHOOK_URL="https://your-orca-webhook-url"
 export BRIDGE_CONTROL_HOST="127.0.0.1"
-export BRIDGE_CONTROL_PORT="4190"
+export BRIDGE_CONTROL_PORT="14190"
 export BRIDGE_CONTROL_TOKEN="replace-with-local-bearer-token"
 
 npm run start:bridge
@@ -190,7 +190,7 @@ Start the MCP server in `stdio` mode (`orca-im-bridge mcp`). It communicates wit
       "command": "node",
       "args": ["/abs/path/to/orca-im-bridge/dist/cli.js", "mcp"],
       "env": {
-        "BRIDGE_CONTROL_URL": "http://127.0.0.1:4190",
+        "BRIDGE_CONTROL_URL": "http://127.0.0.1:14190",
         "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token"
       }
     }
@@ -205,7 +205,7 @@ Register as a `stdio` upstream server in `mcpproxy` using:
 - `protocol`: `"stdio"`
 - `command`: `"node"`
 - `args`: `["/abs/path/to/orca-im-bridge/dist/cli.js", "mcp"]`
-- `env`: `{ "BRIDGE_CONTROL_URL": "http://127.0.0.1:4190", "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token" }`
+- `env`: `{ "BRIDGE_CONTROL_URL": "http://127.0.0.1:14190", "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token" }`
 
 ### Exposed MCP Tools
 

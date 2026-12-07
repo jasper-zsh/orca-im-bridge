@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { z } from 'zod';
 import { BridgeError } from '../adapters/types.js';
 import type { BridgeService } from '../bridge/service.js';
+import { DEFAULT_CONTROL_PORT } from '../config/index.js';
 import { AppLogger } from '../logger.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
@@ -62,7 +63,7 @@ export class ControlHttpServer {
   constructor(options: ControlHttpServerOptions) {
     this.service = options.service;
     this.host = options.host ?? '127.0.0.1';
-    this.port = options.port ?? 4190;
+    this.port = options.port ?? DEFAULT_CONTROL_PORT;
     this.tokenDigest = options.token ? sha256(options.token) : undefined;
     this.logger = (options.logger ?? new AppLogger()).child('control-http');
   }

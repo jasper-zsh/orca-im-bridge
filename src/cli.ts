@@ -2,7 +2,7 @@
 import { AdapterRegistry } from './adapters/registry.js';
 import { WeComAdapter } from './adapters/wecom/adapter.js';
 import { BridgeService } from './bridge/service.js';
-import { loadBridgeConfig, loadMcpClientConfig } from './config/index.js';
+import { DEFAULT_CONTROL_PORT, loadBridgeConfig, loadMcpClientConfig } from './config/index.js';
 import { HttpBridgeClient } from './control/client.js';
 import { ControlHttpServer } from './control/server.js';
 import { AppLogger } from './logger.js';
@@ -28,7 +28,7 @@ function printUsage(): void {
     '',
     'Options:',
     '  --config <path>       Path to JSON config file (or BRIDGE_CONFIG_PATH)',
-    '  --bridge-url <url>    Bridge control HTTP URL for MCP mode (default http://127.0.0.1:4190)',
+    `  --bridge-url <url>    Bridge control HTTP URL for MCP mode (default http://127.0.0.1:${DEFAULT_CONTROL_PORT})`,
     '  --token <token>       Bearer token for bridge control HTTP API (or BRIDGE_CONTROL_TOKEN)',
     '  -h, --help            Show this help message',
   ].join('\n');

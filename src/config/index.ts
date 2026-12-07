@@ -5,9 +5,15 @@ import type { LogLevel } from '../logger.js';
 
 const LogLevelSchema = z.enum(['debug', 'info', 'warn', 'error', 'silent']);
 
+/**
+ * Default localhost HTTP control port.
+ * Avoids WHATWG Fetch bad-port blocked ports such as 4190 (RFC 5804 ManageSieve).
+ */
+export const DEFAULT_CONTROL_PORT = 14190;
+
 export const ControlConfigSchema = z.object({
   host: z.string().min(1).default('127.0.0.1'),
-  port: z.number().int().min(0).max(65535).default(4190),
+  port: z.number().int().min(0).max(65535).default(DEFAULT_CONTROL_PORT),
   token: z.string().min(1).optional(),
 });
 
@@ -57,7 +63,7 @@ export const BridgeConfigSchema = z.object({
   defaultAdapter: z.string().min(1).default('wecom'),
   logLevel: LogLevelSchema.default('info'),
   chatStorePath: z.string().nullable().default('.orca-im-bridge/chats.json'),
-  control: ControlConfigSchema.default({ host: '127.0.0.1', port: 4190 }),
+  control: ControlConfigSchema.default({ host: '127.0.0.1', port: DEFAULT_CONTROL_PORT }),
   adapters: z
     .object({
       wecom: WeComAdapterConfigSchema.optional(),
@@ -254,7 +260,7 @@ const McpClientConfigSchema = z.object({
 export function loadMcpClientConfig(options: LoadMcpClientConfigOptions = {}): McpClientConfig {
   const env = options.env ?? process.env;
   const host = env.BRIDGE_CONTROL_HOST?.trim() || '127.0.0.1';
-  const port = env.BRIDGE_CONTROL_PORT?.trim() || '4190';
+  const port = env.BRIDGE_CONTROL_PORT?.trim() || String(DEFAULT_CONTROL_PORT);
   const bridgeUrl = options.bridgeUrl ?? env.BRIDGE_CONTROL_URL?.trim() ?? `http://${host}:${port}`;
   const token = options.token ?? (env.BRIDGE_CONTROL_TOKEN?.trim() || undefined);
   const timeoutMs =

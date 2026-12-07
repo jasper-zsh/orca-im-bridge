@@ -86,7 +86,7 @@ export WECOM_BOT_SECRET="your-wecom-bot-secret"
 # export WECOM_CHUNK_DELAY_MS="150"
 export ORCA_WEBHOOK_URL="https://your-orca-webhook-url"
 export BRIDGE_CONTROL_HOST="127.0.0.1"
-export BRIDGE_CONTROL_PORT="4190"
+export BRIDGE_CONTROL_PORT="14190"
 export BRIDGE_CONTROL_TOKEN="replace-with-local-bearer-token"
 
 npm run start:bridge
@@ -147,7 +147,7 @@ MCP 服务以 `stdio` 模式运行（`orca-im-bridge mcp`），通过本地 HTTP
       "command": "node",
       "args": ["/abs/path/to/orca-im-bridge/dist/cli.js", "mcp"],
       "env": {
-        "BRIDGE_CONTROL_URL": "http://127.0.0.1:4190",
+        "BRIDGE_CONTROL_URL": "http://127.0.0.1:14190",
         "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token"
       }
     }
@@ -162,7 +162,7 @@ MCP 服务以 `stdio` 模式运行（`orca-im-bridge mcp`），通过本地 HTTP
 - `protocol`: `"stdio"`
 - `command`: `"node"`
 - `args`: `["/abs/path/to/orca-im-bridge/dist/cli.js", "mcp"]`
-- `env`: `{ "BRIDGE_CONTROL_URL": "http://127.0.0.1:4190", "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token" }`
+- `env`: `{ "BRIDGE_CONTROL_URL": "http://127.0.0.1:14190", "BRIDGE_CONTROL_TOKEN": "replace-with-local-bearer-token" }`
 
 ### 暴露的 MCP 工具
 
