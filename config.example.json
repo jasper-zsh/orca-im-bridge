@@ -1,0 +1,40 @@
+{
+  "defaultAdapter": "wecom",
+  "logLevel": "info",
+  "chatStorePath": ".orca-im-bridge/chats.json",
+  "control": {
+    "host": "127.0.0.1",
+    "port": 4190,
+    "token": "replace-with-local-bearer-token"
+  },
+  "adapters": {
+    "wecom": {
+      "enabled": true,
+      "botId": "your-wecom-bot-id",
+      "secret": "your-wecom-bot-secret"
+    }
+  },
+  "webhooks": [
+    {
+      "name": "orca-main",
+      "url": "https://orca.example.com/webhooks/your-hook-id",
+      "signingSecret": "replace-with-optional-hmac-secret",
+      "signatureHeader": "X-Orca-IM-Signature",
+      "timeoutMs": 10000,
+      "maxRetries": 3,
+      "retryBaseDelayMs": 500,
+      "filters": {
+        "adapters": ["wecom"],
+        "chatTypes": ["group", "direct"]
+      }
+    }
+  ],
+  "chats": [
+    {
+      "adapter": "wecom",
+      "chatId": "example-group-chat-id",
+      "chatType": "group",
+      "label": "Engineering Alerts"
+    }
+  ]
+}

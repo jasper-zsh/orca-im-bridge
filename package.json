@@ -1,0 +1,41 @@
+{
+  "name": "orca-im-bridge",
+  "version": "0.1.0",
+  "description": "Extensible IM bridge (MCP + Webhook) connecting WeCom and other IM platforms to Orca",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "orca-im-bridge": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "start:bridge": "node dist/cli.js bridge",
+    "start:mcp": "node dist/cli.js mcp",
+    "dev:bridge": "tsx src/cli.ts bridge",
+    "dev:mcp": "tsx src/cli.ts mcp"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@wecom/aibot-node-sdk": "^1.0.7",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.2"
+  }
+}

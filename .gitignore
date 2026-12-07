@@ -1,0 +1,17 @@
+# Dependencies & build output
+node_modules/
+dist/
+
+# Secrets & local config
+.env
+.env.*
+!.env.example
+config.json
+config.local.json
+
+# Runtime state
+.orca-im-bridge/
+
+# Logs & OS files
+*.log
+.DS_Store
