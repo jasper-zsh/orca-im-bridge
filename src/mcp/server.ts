@@ -48,23 +48,36 @@ export function createImBridgeMcpServer(
     {
       title: 'Send IM Message',
       description:
-        'Send a proactive text or markdown message to an IM group or direct chat by chat_id.',
+        'Send a proactive text, markdown, or media message to an IM chat. Omit chat_id to use the adapter defaultChatId when configured.',
       inputSchema: {
         adapter: z
           .string()
           .min(1)
           .optional()
-          .describe('IM adapter name (defaults to bridge default, e.g. "wecom")'),
-        chat_id: z.string().min(1).describe('Target chat ID (group chatid or direct userid)'),
+          .describe('IM adapter name (defaults to bridge default, e.g. "wecom" or "wecom-app")'),
+        chat_id: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target chat ID (group chatid or direct userid); optional when adapter defaultChatId is configured'),
         chat_type: z
           .enum(['group', 'direct'])
           .optional()
           .describe('Optional target chat type'),
-        text: z.string().min(1).describe('Message text or markdown content'),
+        text: z.string().min(1).optional().describe('Message text or markdown content'),
         format: z
           .enum(['text', 'markdown'])
           .optional()
           .describe('Message format (default: "markdown")'),
+        media_path: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional local file path of an image or file attachment to upload and send'),
+        media_type: z
+          .enum(['image', 'file'])
+          .optional()
+          .describe('Attachment media type when media_path is provided (default: "file")'),
       },
       annotations: {
         readOnlyHint: false,
@@ -74,6 +87,9 @@ export function createImBridgeMcpServer(
       },
     },
     async (args) => {
+      if (!args.text && !args.media_path) {
+        return errorContent(new Error('Provide text or media_path.'));
+      }
       try {
         const result = await client.sendMessage({
           adapter: args.adapter,
@@ -81,6 +97,14 @@ export function createImBridgeMcpServer(
           chatType: args.chat_type,
           text: args.text,
           format: args.format,
+          ...(args.media_path
+            ? {
+                media: {
+                  type: args.media_type ?? 'file',
+                  filePath: args.media_path,
+                },
+              }
+            : {}),
         });
         return jsonContent(result);
       } catch (error) {
@@ -115,11 +139,20 @@ export function createImBridgeMcpServer(
           .enum(['group', 'direct'])
           .optional()
           .describe('Optional target chat type'),
-        text: z.string().min(1).describe('Reply text or markdown content'),
+        text: z.string().min(1).optional().describe('Reply text or markdown content'),
         format: z
           .enum(['text', 'markdown'])
           .optional()
           .describe('Message format (default: "markdown")'),
+        media_path: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Optional local file path of an image or file attachment to upload and send'),
+        media_type: z
+          .enum(['image', 'file'])
+          .optional()
+          .describe('Attachment media type when media_path is provided (default: "file")'),
       },
       annotations: {
         readOnlyHint: false,
@@ -132,6 +165,9 @@ export function createImBridgeMcpServer(
       if (!args.reply_token && !args.chat_id) {
         return errorContent(new Error('Provide reply_token or chat_id.'));
       }
+      if (!args.text && !args.media_path) {
+        return errorContent(new Error('Provide text or media_path.'));
+      }
       try {
         const result = await client.replyMessage({
           adapter: args.adapter,
@@ -140,6 +176,14 @@ export function createImBridgeMcpServer(
           chatType: args.chat_type,
           text: args.text,
           format: args.format,
+          ...(args.media_path
+            ? {
+                media: {
+                  type: args.media_type ?? 'file',
+                  filePath: args.media_path,
+                },
+              }
+            : {}),
         });
         return jsonContent(result);
       } catch (error) {

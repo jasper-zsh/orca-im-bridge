@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { AdapterRegistry } from './adapters/registry.js';
+import { WeComAppAdapter } from './adapters/wecom-app/adapter.js';
 import { WeComAdapter } from './adapters/wecom/adapter.js';
 import { BridgeService } from './bridge/service.js';
 import { DEFAULT_CONTROL_PORT, loadBridgeConfig, loadMcpClientConfig } from './config/index.js';
@@ -96,6 +97,36 @@ async function runBridgeCommand(configPath?: string): Promise<void> {
         dedupeTtlMs: wecomCfg.dedupeTtlMs,
         maxMarkdownBytes: wecomCfg.maxMarkdownBytes,
         chunkDelayMs: wecomCfg.chunkDelayMs,
+        logger,
+      }),
+    );
+  }
+
+  if (config.adapters.wecomApp?.enabled) {
+    const appCfg = config.adapters.wecomApp;
+    registry.register(
+      new WeComAppAdapter({
+        corpId: appCfg.corpId,
+        agentId: appCfg.agentId,
+        secret: appCfg.secret,
+        token: appCfg.token,
+        encodingAesKey: appCfg.encodingAesKey,
+        allowedUsers: appCfg.allowedUsers,
+        defaultChatId: appCfg.defaultChatId,
+        defaultChatLabel: appCfg.defaultChatLabel,
+        callback: appCfg.callback,
+        outboundProxyUrl: appCfg.outboundProxyUrl,
+        apiBaseUrl: appCfg.apiBaseUrl,
+        renderMode: appCfg.renderMode,
+        maxTextBytes: appCfg.maxTextBytes,
+        chunkDelayMs: appCfg.chunkDelayMs,
+        tokenRefreshMarginSec: appCfg.tokenRefreshMarginSec,
+        dedupeTtlMs: appCfg.dedupeTtlMs,
+        dedupeMaxEntries: appCfg.dedupeMaxEntries,
+        mediaDir: appCfg.mediaDir,
+        mediaRetentionHours: appCfg.mediaRetentionHours,
+        mediaMaxDownloadBytes: appCfg.mediaMaxDownloadBytes,
+        requestTimeoutMs: appCfg.requestTimeoutMs,
         logger,
       }),
     );

@@ -2,7 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Extensible IM bridge (**MCP + Webhook**) connecting IM platforms not natively supported by Orca (starting with **WeCom / 企业微信智能机器人 WebSocket long-connection mode**) to Orca Bots and Agents.
+Extensible IM bridge (**MCP + Webhook**) connecting IM platforms not natively supported by Orca to Orca Bots and Agents. Supported adapters:
+- **`wecom`**: WeCom AI Bot WebSocket long-connection mode (no public IP or domain required).
+- **`wecom-app`**: WeCom Self-Built Application HTTPS callback + REST API mode (supports personal WeChat via WeCom's WeChat Plugin / 微工作台; see [docs/wecom-app.md](docs/wecom-app.md)).
 
 ## Architecture
 

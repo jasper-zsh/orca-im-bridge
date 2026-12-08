@@ -115,6 +115,22 @@ export class ChatStore {
     return record;
   }
 
+  ensureConfiguredChat(chat: ConfiguredChat): ChatRecord {
+    const key = makeChatKey(chat.adapter, chat.chatId);
+    const existing = this.records.get(key);
+    const record: ChatRecord = {
+      adapter: chat.adapter,
+      chatId: chat.chatId,
+      chatType: chat.chatType,
+      ...(chat.label ? { label: chat.label } : existing?.label ? { label: existing.label } : {}),
+      ...(existing?.lastSeenAt ? { lastSeenAt: existing.lastSeenAt } : {}),
+      ...(existing?.lastSenderId ? { lastSenderId: existing.lastSenderId } : {}),
+      source: 'configured',
+    };
+    this.records.set(key, record);
+    return record;
+  }
+
   get(adapter: string, chatId: string): ChatRecord | undefined {
     return this.records.get(makeChatKey(adapter, chatId));
   }

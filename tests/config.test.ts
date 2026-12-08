@@ -226,4 +226,63 @@ describe('config loader', () => {
       expect(messages.join(' | ')).not.toMatch(/bad port/i);
     }
   });
+
+  it('accepts bare URL strings in webhooks and trims wecomApp credential whitespace', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'orca-im-bridge-shorthand-'));
+    tempDirs.push(dir);
+    const cfgPath = join(dir, 'bridge.json');
+
+    await writeFile(
+      cfgPath,
+      JSON.stringify({
+        defaultAdapter: 'wecom-app',
+        adapters: {
+          wecomApp: {
+            enabled: true,
+            corpId: '  ww1234567890abcdef  ',
+            agentId: ' 1000002 ',
+            secret: '  app-secret-value  ',
+            token: '  cb-token  ',
+            encodingAesKey: `  ${'A'.repeat(43)}  `,
+            allowedUsers: ['  alice  '],
+            defaultChatId: '  alice  ',
+            callback: {
+              listenHost: ' 127.0.0.1 ',
+              listenPort: 14191,
+              path: ' /wecom-app/test/callback ',
+            },
+            outboundProxyUrl: ' http://proxy.example.internal:3128 ',
+          },
+        },
+        webhooks: [
+          ' https://orca.example.com/webhooks/shorthand-1 ',
+          { name: 'explicit', url: 'https://orca.example.com/webhooks/explicit-2' },
+        ],
+      }),
+      'utf8',
+    );
+
+    const cfg = loadBridgeConfig({
+      configPath: cfgPath,
+      env: { ORCA_WEBHOOK_SECRET: 'env-hmac-secret' },
+    });
+
+    expect(cfg.adapters.wecomApp?.corpId).toBe('ww1234567890abcdef');
+    expect(cfg.adapters.wecomApp?.agentId).toBe(1000002);
+    expect(cfg.adapters.wecomApp?.secret).toBe('app-secret-value');
+    expect(cfg.adapters.wecomApp?.token).toBe('cb-token');
+    expect(cfg.adapters.wecomApp?.encodingAesKey).toBe('A'.repeat(43));
+    expect(cfg.adapters.wecomApp?.allowedUsers).toEqual(['alice']);
+    expect(cfg.adapters.wecomApp?.callback.path).toBe('/wecom-app/test/callback');
+    expect(cfg.webhooks).toHaveLength(2);
+    expect(cfg.webhooks[0]).toMatchObject({
+      url: 'https://orca.example.com/webhooks/shorthand-1',
+      signingSecret: 'env-hmac-secret',
+    });
+    expect(cfg.webhooks[1]).toMatchObject({
+      name: 'explicit',
+      url: 'https://orca.example.com/webhooks/explicit-2',
+      signingSecret: 'env-hmac-secret',
+    });
+  });
 });

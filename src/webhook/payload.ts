@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import type { ChatType, InboundMessage } from '../adapters/types.js';
+import type { ChatType, InboundAttachment, InboundMessage } from '../adapters/types.js';
 
 /**
  * Flat top-level JSON payload designed for Orca `webhook.call`
@@ -17,6 +17,7 @@ export interface OrcaWebhookPayload {
   message_id: string;
   reply_token: string;
   text: string;
+  attachments?: InboundAttachment[];
   timestamp: string;
   timestamp_ms: number;
   subject: string;
@@ -38,6 +39,9 @@ export function buildOrcaWebhookPayload(
     message_id: message.messageId,
     reply_token: message.replyToken,
     text: message.text,
+    ...(message.attachments && message.attachments.length > 0
+      ? { attachments: message.attachments }
+      : {}),
     timestamp: new Date(message.timestamp).toISOString(),
     timestamp_ms: message.timestamp,
     subject: `${message.adapter}:${message.chatId}`,

@@ -12,16 +12,16 @@ const LogLevelSchema = z.enum(['debug', 'info', 'warn', 'error', 'silent']);
 export const DEFAULT_CONTROL_PORT = 14190;
 
 export const ControlConfigSchema = z.object({
-  host: z.string().min(1).default('127.0.0.1'),
+  host: z.string().trim().min(1).default('127.0.0.1'),
   port: z.number().int().min(0).max(65535).default(DEFAULT_CONTROL_PORT),
-  token: z.string().min(1).optional(),
+  token: z.string().trim().min(1).optional(),
 });
 
 export const WeComAdapterConfigSchema = z.object({
   enabled: z.boolean().default(true),
-  botId: z.string().min(1, 'WeCom botId is required'),
-  secret: z.string().min(1, 'WeCom secret is required'),
-  wsUrl: z.string().url().optional(),
+  botId: z.string().trim().min(1, 'WeCom botId is required'),
+  secret: z.string().trim().min(1, 'WeCom secret is required'),
+  wsUrl: z.string().trim().url().optional(),
   heartbeatIntervalMs: z.number().int().positive().optional(),
   reconnectIntervalMs: z.number().int().positive().optional(),
   maxReconnectAttempts: z.number().int().min(-1).optional(),
@@ -34,23 +34,75 @@ export const WeComAdapterConfigSchema = z.object({
   chunkDelayMs: z.number().int().min(0).optional(),
 });
 
+export const WeComAppCallbackConfigSchema = z.object({
+  listenHost: z.string().trim().min(1).default('127.0.0.1'),
+  listenPort: z.number().int().min(0).max(65535).default(14191),
+  path: z
+    .string()
+    .trim()
+    .min(1)
+    .refine((value) => value.startsWith('/'), 'callback.path must start with "/"')
+    .default('/wecom-app/callback'),
+  maxBodyBytes: z.number().int().min(4096).max(4 * 1024 * 1024).default(512 * 1024),
+});
+
+export const WeComAppAdapterConfigSchema = z.object({
+  enabled: z.boolean().default(true),
+  corpId: z.string().trim().min(1, 'WeCom corpId is required'),
+  agentId: z
+    .union([
+      z.number().int().positive(),
+      z.string().trim().regex(/^\d+$/, 'WeCom agentId must be an integer'),
+    ])
+    .transform((value) => Number(value)),
+  secret: z.string().trim().min(1, 'WeCom app secret is required'),
+  token: z.string().trim().min(1, 'WeCom callback token is required'),
+  encodingAesKey: z.string().trim().length(43, 'WeCom encodingAesKey must be 43 Base64 characters'),
+  allowedUsers: z.array(z.string().trim().min(1)).default([]),
+  defaultChatId: z.string().trim().min(1).optional(),
+  defaultChatLabel: z.string().trim().min(1).optional(),
+  callback: WeComAppCallbackConfigSchema.default({
+    listenHost: '127.0.0.1',
+    listenPort: 14191,
+    path: '/wecom-app/callback',
+    maxBodyBytes: 512 * 1024,
+  }),
+  outboundProxyUrl: z.string().trim().url('outboundProxyUrl must be a valid HTTP(S) URL').optional(),
+  apiBaseUrl: z.string().trim().url('apiBaseUrl must be a valid HTTP(S) URL').default('https://qyapi.weixin.qq.com'),
+  renderMode: z.enum(['wechat-plugin-text', 'markdown']).default('wechat-plugin-text'),
+  maxTextBytes: z.number().int().min(128).max(2048).default(2000),
+  chunkDelayMs: z.number().int().min(0).max(5000).default(200),
+  tokenRefreshMarginSec: z.number().int().min(60).max(3600).default(600),
+  dedupeTtlMs: z.number().int().min(10_000).default(10 * 60 * 1000),
+  dedupeMaxEntries: z.number().int().min(64).default(2048),
+  mediaDir: z.string().trim().min(1).optional(),
+  mediaRetentionHours: z.number().int().min(1).default(24),
+  mediaMaxDownloadBytes: z.number().int().min(1024).default(10 * 1024 * 1024),
+  requestTimeoutMs: z.number().int().positive().default(15_000),
+});
+
 export const WebhookFiltersSchema = z.object({
-  adapters: z.array(z.string().min(1)).optional(),
+  adapters: z.array(z.string().trim().min(1)).optional(),
   chatTypes: z.array(z.enum(['group', 'direct'])).optional(),
-  chatIds: z.array(z.string().min(1)).optional(),
+  chatIds: z.array(z.string().trim().min(1)).optional(),
 });
 
 export const WebhookTargetConfigSchema = z.object({
-  name: z.string().min(1).optional(),
-  url: z.string().url('Webhook url must be a valid HTTP(S) URL'),
+  name: z.string().trim().min(1).optional(),
+  url: z.string().trim().url('Webhook url must be a valid HTTP(S) URL'),
   headers: z.record(z.string(), z.string()).optional(),
-  signingSecret: z.string().min(1).optional(),
-  signatureHeader: z.string().min(1).optional(),
+  signingSecret: z.string().trim().min(1).optional(),
+  signatureHeader: z.string().trim().min(1).optional(),
   timeoutMs: z.number().int().positive().default(10_000),
   maxRetries: z.number().int().min(0).max(10).default(3),
   retryBaseDelayMs: z.number().int().positive().default(500),
   filters: WebhookFiltersSchema.optional(),
 });
+
+const WebhookTargetEntrySchema = z.preprocess(
+  (value) => (typeof value === 'string' ? { url: value.trim() } : value),
+  WebhookTargetConfigSchema,
+);
 
 export const ConfiguredChatSchema = z.object({
   adapter: z.string().min(1),
@@ -67,14 +119,17 @@ export const BridgeConfigSchema = z.object({
   adapters: z
     .object({
       wecom: WeComAdapterConfigSchema.optional(),
+      wecomApp: WeComAppAdapterConfigSchema.optional(),
     })
     .default({}),
-  webhooks: z.array(WebhookTargetConfigSchema).default([]),
+  webhooks: z.array(WebhookTargetEntrySchema).default([]),
   chats: z.array(ConfiguredChatSchema).default([]),
 });
 
 export type ControlConfig = z.infer<typeof ControlConfigSchema>;
 export type WeComAdapterConfig = z.infer<typeof WeComAdapterConfigSchema>;
+export type WeComAppCallbackConfig = z.infer<typeof WeComAppCallbackConfigSchema>;
+export type WeComAppAdapterConfig = z.infer<typeof WeComAppAdapterConfigSchema>;
 export type WebhookFilters = z.infer<typeof WebhookFiltersSchema>;
 export type WebhookTargetConfig = z.infer<typeof WebhookTargetConfigSchema>;
 export type ConfiguredChat = z.infer<typeof ConfiguredChatSchema>;
@@ -212,6 +267,79 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
     if (chunkDelayMs !== undefined) wecom.chunkDelayMs = chunkDelayMs;
     existingAdapters.wecom = wecom;
   }
+
+  const existingWeComApp =
+    typeof existingAdapters.wecomApp === 'object' &&
+    existingAdapters.wecomApp !== null &&
+    !Array.isArray(existingAdapters.wecomApp)
+      ? { ...(existingAdapters.wecomApp as Record<string, unknown>) }
+      : undefined;
+
+  const hasWeComAppEnv = Boolean(
+    env.WECOM_APP_CORP_ID ||
+      env.WECOM_APP_AGENT_ID ||
+      env.WECOM_APP_SECRET ||
+      env.WECOM_APP_TOKEN ||
+      env.WECOM_APP_ENCODING_AES_KEY ||
+      env.WECOM_APP_ALLOWED_USERS ||
+      env.WECOM_APP_DEFAULT_CHAT_ID ||
+      env.WECOM_APP_CALLBACK_HOST ||
+      env.WECOM_APP_CALLBACK_PORT ||
+      env.WECOM_APP_CALLBACK_PATH ||
+      env.WECOM_APP_OUTBOUND_PROXY_URL ||
+      env.WECOM_APP_API_BASE_URL ||
+      env.WECOM_APP_RENDER_MODE ||
+      env.WECOM_APP_MAX_TEXT_BYTES ||
+      env.WECOM_APP_MEDIA_DIR,
+  );
+
+  if (existingWeComApp || hasWeComAppEnv) {
+    const wecomApp: Record<string, unknown> = { ...(existingWeComApp ?? {}) };
+    if (env.WECOM_APP_CORP_ID) wecomApp.corpId = env.WECOM_APP_CORP_ID.trim();
+    const envAgentId = parseOptionalInt(env.WECOM_APP_AGENT_ID, 'WECOM_APP_AGENT_ID');
+    if (envAgentId !== undefined) wecomApp.agentId = envAgentId;
+    if (env.WECOM_APP_SECRET) wecomApp.secret = env.WECOM_APP_SECRET.trim();
+    if (env.WECOM_APP_TOKEN) wecomApp.token = env.WECOM_APP_TOKEN.trim();
+    if (env.WECOM_APP_ENCODING_AES_KEY) {
+      wecomApp.encodingAesKey = env.WECOM_APP_ENCODING_AES_KEY.trim();
+    }
+    if (env.WECOM_APP_ALLOWED_USERS) {
+      wecomApp.allowedUsers = env.WECOM_APP_ALLOWED_USERS.split(',')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+    }
+    if (env.WECOM_APP_DEFAULT_CHAT_ID) {
+      wecomApp.defaultChatId = env.WECOM_APP_DEFAULT_CHAT_ID.trim();
+    }
+    if (env.WECOM_APP_OUTBOUND_PROXY_URL) {
+      wecomApp.outboundProxyUrl = env.WECOM_APP_OUTBOUND_PROXY_URL.trim();
+    }
+    if (env.WECOM_APP_API_BASE_URL) {
+      wecomApp.apiBaseUrl = env.WECOM_APP_API_BASE_URL.trim();
+    }
+    if (env.WECOM_APP_RENDER_MODE) {
+      wecomApp.renderMode = env.WECOM_APP_RENDER_MODE.trim();
+    }
+    const maxTextBytes = parseOptionalInt(env.WECOM_APP_MAX_TEXT_BYTES, 'WECOM_APP_MAX_TEXT_BYTES');
+    if (maxTextBytes !== undefined) wecomApp.maxTextBytes = maxTextBytes;
+    if (env.WECOM_APP_MEDIA_DIR) {
+      wecomApp.mediaDir = env.WECOM_APP_MEDIA_DIR.trim();
+    }
+
+    const existingCallback =
+      typeof wecomApp.callback === 'object' && wecomApp.callback !== null && !Array.isArray(wecomApp.callback)
+        ? { ...(wecomApp.callback as Record<string, unknown>) }
+        : {};
+    if (env.WECOM_APP_CALLBACK_HOST) existingCallback.listenHost = env.WECOM_APP_CALLBACK_HOST.trim();
+    const cbPort = parseOptionalInt(env.WECOM_APP_CALLBACK_PORT, 'WECOM_APP_CALLBACK_PORT');
+    if (cbPort !== undefined) existingCallback.listenPort = cbPort;
+    if (env.WECOM_APP_CALLBACK_PATH) existingCallback.path = env.WECOM_APP_CALLBACK_PATH.trim();
+    if (Object.keys(existingCallback).length > 0) {
+      wecomApp.callback = existingCallback;
+    }
+
+    existingAdapters.wecomApp = wecomApp;
+  }
   merged.adapters = existingAdapters;
 
   if (env.ORCA_WEBHOOK_URL && env.ORCA_WEBHOOK_URL.trim() !== '') {
@@ -230,11 +358,14 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
       ...(env.ORCA_WEBHOOK_SECRET ? { signingSecret: env.ORCA_WEBHOOK_SECRET } : {}),
     }));
   } else if (env.ORCA_WEBHOOK_SECRET && Array.isArray(merged.webhooks)) {
-    merged.webhooks = merged.webhooks.map((hook) =>
-      typeof hook === 'object' && hook !== null && !Array.isArray(hook)
+    merged.webhooks = merged.webhooks.map((hook) => {
+      if (typeof hook === 'string') {
+        return { url: hook.trim(), signingSecret: env.ORCA_WEBHOOK_SECRET };
+      }
+      return typeof hook === 'object' && hook !== null && !Array.isArray(hook)
         ? { signingSecret: env.ORCA_WEBHOOK_SECRET, ...(hook as Record<string, unknown>) }
-        : hook,
-    );
+        : hook;
+    });
   }
 
   const parsed = BridgeConfigSchema.safeParse(merged);

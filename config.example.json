@@ -5,7 +5,7 @@
   "control": {
     "host": "127.0.0.1",
     "port": 14190,
-    "token": "replace-with-local-bearer-token"
+    "token": "replace-with-strong-random-control-token"
   },
   "adapters": {
     "wecom": {
@@ -14,6 +14,27 @@
       "secret": "your-wecom-bot-secret",
       "maxMarkdownBytes": 4000,
       "chunkDelayMs": 150
+    },
+    "wecomApp": {
+      "enabled": false,
+      "corpId": "ww-replace-with-your-corp-id",
+      "agentId": 1000002,
+      "secret": "replace-with-your-app-secret",
+      "token": "replace-with-callback-token",
+      "encodingAesKey": "replace-with-43-char-base64-encoding-aes-key",
+      "allowedUsers": ["your-wecom-userid"],
+      "defaultChatId": "your-wecom-userid",
+      "defaultChatLabel": "Owner Direct",
+      "callback": {
+        "listenHost": "127.0.0.1",
+        "listenPort": 14191,
+        "path": "/wecom-app/replace-with-random-path/callback"
+      },
+      "outboundProxyUrl": "http://proxy-user:proxy-pass@proxy.example.internal:3128",
+      "renderMode": "wechat-plugin-text",
+      "maxTextBytes": 2000,
+      "chunkDelayMs": 200,
+      "mediaDir": ".orca-im-bridge/inbox-media"
     }
   },
   "webhooks": [
@@ -26,7 +47,7 @@
       "maxRetries": 3,
       "retryBaseDelayMs": 500,
       "filters": {
-        "adapters": ["wecom"],
+        "adapters": ["wecom", "wecom-app"],
         "chatTypes": ["group", "direct"]
       }
     }

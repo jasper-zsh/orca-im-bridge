@@ -3,6 +3,7 @@ export * from './utils/index.js';
 export * from './config/index.js';
 export * from './adapters/index.js';
 export * from './adapters/wecom/index.js';
+export * from './adapters/wecom-app/index.js';
 export * from './store/chat-store.js';
 export * from './webhook/index.js';
 export * from './bridge/service.js';

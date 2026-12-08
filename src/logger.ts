@@ -10,7 +10,13 @@ const LOG_PRIORITY: Record<LogLevel, number> = {
   silent: 100,
 };
 
-const SECRET_KEY_PATTERN = /secret|token|authorization|password|apikey|api_key/i;
+const SECRET_KEY_PATTERN = /secret|token|authorization|password|apikey|api_key|encodingaeskey|aeskey|aes_key/i;
+
+function sanitizeLogString(value: string): string {
+  return value
+    .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
+    .replace(/([?&](?:access_token|corpsecret|secret|token)=)[^&\s]+/gi, '$1[REDACTED]');
+}
 
 export interface LogSink {
   write(chunk: string): unknown;
@@ -30,14 +36,17 @@ export function redactLogValue(value: unknown, seen = new WeakSet<object>()): un
   if (value === null || value === undefined) {
     return value;
   }
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
+  if (typeof value === 'string') {
+    return sanitizeLogString(value);
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
     return value;
   }
   if (value instanceof Error) {
     return {
       name: value.name,
-      message: value.message,
-      ...(value.stack ? { stack: value.stack } : {}),
+      message: sanitizeLogString(value.message),
+      ...(value.stack ? { stack: sanitizeLogString(value.stack) } : {}),
     };
   }
   if (Array.isArray(value)) {

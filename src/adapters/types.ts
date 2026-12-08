@@ -2,6 +2,20 @@ export type ChatType = 'group' | 'direct';
 
 export type MessageFormat = 'text' | 'markdown';
 
+export interface InboundAttachment {
+  type: 'image' | 'file';
+  filePath: string;
+  mediaId?: string;
+  mimeType?: string;
+  sizeBytes?: number;
+}
+
+export interface OutboundMedia {
+  type: 'image' | 'file';
+  filePath: string;
+  filename?: string;
+}
+
 export interface InboundMessage {
   adapter: string;
   accountId: string;
@@ -13,12 +27,14 @@ export interface InboundMessage {
   text: string;
   replyToken: string;
   timestamp: number;
+  attachments?: InboundAttachment[];
   raw?: unknown;
 }
 
 export interface OutboundMessage {
   text: string;
   format?: MessageFormat;
+  media?: OutboundMedia;
 }
 
 export interface OutboundTarget {
@@ -62,6 +78,8 @@ export type InboundMessageHandler = (message: InboundMessage) => void | Promise<
 export interface IMAdapter {
   readonly name: string;
   readonly accountId: string;
+  readonly defaultChatId?: string;
+  readonly defaultChatLabel?: string;
 
   onMessage(handler: InboundMessageHandler): () => void;
   start(): Promise<void>;

@@ -9,13 +9,19 @@ import { AppLogger } from '../logger.js';
 
 const MAX_BODY_BYTES = 256 * 1024;
 
-const SendBodySchema = z.object({
-  adapter: z.string().min(1).optional(),
-  chat_id: z.string().min(1),
-  chat_type: z.enum(['group', 'direct']).optional(),
-  text: z.string().min(1),
-  format: z.enum(['text', 'markdown']).optional(),
-});
+const SendBodySchema = z
+  .object({
+    adapter: z.string().min(1).optional(),
+    chat_id: z.string().min(1).optional(),
+    chat_type: z.enum(['group', 'direct']).optional(),
+    text: z.string().min(1).optional(),
+    format: z.enum(['text', 'markdown']).optional(),
+    media_path: z.string().min(1).optional(),
+    media_type: z.enum(['image', 'file']).optional(),
+  })
+  .refine((val) => Boolean(val.text || val.media_path), {
+    message: 'Either text or media_path is required',
+  });
 
 const ReplyBodySchema = z
   .object({
@@ -23,11 +29,16 @@ const ReplyBodySchema = z
     reply_token: z.string().min(1).optional(),
     chat_id: z.string().min(1).optional(),
     chat_type: z.enum(['group', 'direct']).optional(),
-    text: z.string().min(1),
+    text: z.string().min(1).optional(),
     format: z.enum(['text', 'markdown']).optional(),
+    media_path: z.string().min(1).optional(),
+    media_type: z.enum(['image', 'file']).optional(),
   })
   .refine((val) => Boolean(val.reply_token || val.chat_id), {
     message: 'Either reply_token or chat_id is required',
+  })
+  .refine((val) => Boolean(val.text || val.media_path), {
+    message: 'Either text or media_path is required',
   });
 
 export interface ControlHttpServerOptions {
@@ -215,6 +226,14 @@ export class ControlHttpServer {
           chatType: parsed.data.chat_type,
           text: parsed.data.text,
           format: parsed.data.format,
+          ...(parsed.data.media_path
+            ? {
+                media: {
+                  type: parsed.data.media_type ?? 'file',
+                  filePath: parsed.data.media_path,
+                },
+              }
+            : {}),
         });
         this.sendJson(res, 200, result);
         return;
@@ -238,6 +257,14 @@ export class ControlHttpServer {
           chatType: parsed.data.chat_type,
           text: parsed.data.text,
           format: parsed.data.format,
+          ...(parsed.data.media_path
+            ? {
+                media: {
+                  type: parsed.data.media_type ?? 'file',
+                  filePath: parsed.data.media_path,
+                },
+              }
+            : {}),
         });
         this.sendJson(res, 200, result);
         return;

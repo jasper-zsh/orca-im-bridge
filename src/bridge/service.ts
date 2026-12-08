@@ -5,6 +5,7 @@ import {
   type ChatType,
   type InboundMessage,
   type MessageFormat,
+  type OutboundMedia,
   type SendResult,
 } from '../adapters/index.js';
 import { BridgeError } from '../adapters/types.js';
@@ -14,10 +15,11 @@ import { buildOrcaWebhookPayload, type WebhookForwarder } from '../webhook/index
 
 export interface SendMessageInput {
   adapter?: string;
-  chatId: string;
+  chatId?: string;
   chatType?: ChatType;
-  text: string;
+  text?: string;
   format?: MessageFormat;
+  media?: OutboundMedia;
 }
 
 export interface ReplyMessageInput {
@@ -25,8 +27,9 @@ export interface ReplyMessageInput {
   replyToken?: string;
   chatId?: string;
   chatType?: ChatType;
-  text: string;
+  text?: string;
   format?: MessageFormat;
+  media?: OutboundMedia;
 }
 
 export interface BridgeStatus {
@@ -71,6 +74,16 @@ export class BridgeService {
 
   async start(): Promise<void> {
     await this.chatStore.load();
+    for (const adapter of this.registry.list()) {
+      if (adapter.defaultChatId) {
+        this.chatStore.ensureConfiguredChat({
+          adapter: adapter.name,
+          chatId: adapter.defaultChatId,
+          chatType: 'direct',
+          ...(adapter.defaultChatLabel ? { label: adapter.defaultChatLabel } : {}),
+        });
+      }
+    }
     if (!this.unsubscribeInbound) {
       this.unsubscribeInbound = this.registry.onMessage(async (message) => {
         await this.handleInbound(message);
@@ -90,32 +103,37 @@ export class BridgeService {
   }
 
   async sendMessage(input: SendMessageInput): Promise<SendResult> {
-    if (!input.chatId || input.chatId.trim() === '') {
-      throw new BridgeError('INVALID_REQUEST', 400, 'chat_id is required');
-    }
-    if (!input.text || input.text.trim() === '') {
-      throw new BridgeError('INVALID_REQUEST', 400, 'text is required');
+    const text = input.text ?? '';
+    if (text.trim() === '' && !input.media) {
+      throw new BridgeError('INVALID_REQUEST', 400, 'text or media is required');
     }
 
     const adapter = this.registry.require(input.adapter);
-    const known = this.chatStore.get(adapter.name, input.chatId);
+    const resolvedChatId = input.chatId?.trim() || adapter.defaultChatId?.trim() || '';
+    if (!resolvedChatId) {
+      throw new BridgeError('INVALID_REQUEST', 400, 'chat_id is required');
+    }
+
+    const known = this.chatStore.get(adapter.name, resolvedChatId);
     const chatType = input.chatType ?? known?.chatType;
 
     return adapter.send(
       {
-        chatId: input.chatId.trim(),
+        chatId: resolvedChatId,
         ...(chatType ? { chatType } : {}),
       },
       {
-        text: input.text,
+        text,
         format: input.format ?? 'markdown',
+        ...(input.media ? { media: input.media } : {}),
       },
     );
   }
 
   async replyMessage(input: ReplyMessageInput): Promise<SendResult> {
-    if (!input.text || input.text.trim() === '') {
-      throw new BridgeError('INVALID_REQUEST', 400, 'text is required');
+    const text = input.text ?? '';
+    if (text.trim() === '' && !input.media) {
+      throw new BridgeError('INVALID_REQUEST', 400, 'text or media is required');
     }
 
     const replyToken = input.replyToken?.trim() || undefined;
@@ -132,8 +150,9 @@ export class BridgeService {
         adapter: adapter.name,
         chatId,
         chatType: input.chatType,
-        text: input.text,
+        text,
         format: input.format,
+        media: input.media,
       });
     }
 
@@ -143,8 +162,9 @@ export class BridgeService {
     return adapter.reply(
       replyToken!,
       {
-        text: input.text,
+        text,
         format: input.format ?? 'markdown',
+        ...(input.media ? { media: input.media } : {}),
       },
       chatId
         ? {

@@ -63,10 +63,11 @@ export class HttpBridgeClient implements BridgeClient {
   async sendMessage(input: SendMessageInput): Promise<SendResult> {
     return this.request<SendResult>('POST', '/v1/messages/send', {
       ...(input.adapter ? { adapter: input.adapter } : {}),
-      chat_id: input.chatId,
+      ...(input.chatId ? { chat_id: input.chatId } : {}),
       ...(input.chatType ? { chat_type: input.chatType } : {}),
-      text: input.text,
+      ...(input.text ? { text: input.text } : {}),
       ...(input.format ? { format: input.format } : {}),
+      ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
     });
   }
 
@@ -76,8 +77,9 @@ export class HttpBridgeClient implements BridgeClient {
       ...(input.replyToken ? { reply_token: input.replyToken } : {}),
       ...(input.chatId ? { chat_id: input.chatId } : {}),
       ...(input.chatType ? { chat_type: input.chatType } : {}),
-      text: input.text,
+      ...(input.text ? { text: input.text } : {}),
       ...(input.format ? { format: input.format } : {}),
+      ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
     });
   }
 

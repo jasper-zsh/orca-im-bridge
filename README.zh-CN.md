@@ -2,7 +2,9 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-可扩展的 IM 桥接器（**MCP + Webhook**），用于将 Orca 暂未原生支持的即时通讯平台（当前首发支持 **企业微信智能机器人 WebSocket 长连接模式**，并可平滑扩展个人微信等适配器）接入 Orca Bot 与 Agent。
+可扩展的 IM 桥接器（**MCP + Webhook**），用于将 Orca 暂未原生支持的即时通讯平台接入 Orca Bot 与 Agent。当前内置适配器：
+- **`wecom`**：企业微信智能机器人 WebSocket 长连接模式（无需公网 IP 或域名）。
+- **`wecom-app`**：企业微信自建应用 HTTPS 回调 + 服务端 API 模式（原生支持通过企微「微信插件 / 原微工作台」在个人微信内双向收发与无限主动推送，详见 [docs/wecom-app.md](docs/wecom-app.md)）。
 
 ## 架构概览
 
