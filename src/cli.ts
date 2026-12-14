@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { DiscordAdapter } from './adapters/discord/adapter.js';
 import { AdapterRegistry } from './adapters/registry.js';
 import { WeComAppAdapter } from './adapters/wecom-app/adapter.js';
 import { WeComAdapter } from './adapters/wecom/adapter.js';
@@ -132,6 +133,31 @@ async function runBridgeCommand(configPath?: string): Promise<void> {
     );
   }
 
+  if (config.adapters.discord?.enabled) {
+    const discordCfg = config.adapters.discord;
+    registry.register(
+      new DiscordAdapter({
+        botToken: discordCfg.botToken,
+        webhooks: discordCfg.webhooks,
+        defaultChatId: discordCfg.defaultChatId,
+        defaultChatLabel: discordCfg.defaultChatLabel,
+        channels: discordCfg.channels,
+        knownChats: discordCfg.knownChats,
+        allowedChannels: discordCfg.allowedChannels,
+        outboundProxyUrl: discordCfg.outboundProxyUrl,
+        apiBaseUrl: discordCfg.apiBaseUrl,
+        maxMessageChars: discordCfg.maxMessageChars,
+        maxEmbedsPerMessage: discordCfg.maxEmbedsPerMessage,
+        addPartPrefix: discordCfg.addPartPrefix,
+        chunkDelayMs: discordCfg.chunkDelayMs,
+        maxRetries: discordCfg.maxRetries,
+        requestTimeoutMs: discordCfg.requestTimeoutMs,
+        verifyOnStart: discordCfg.verifyOnStart,
+        logger,
+      }),
+    );
+  }
+
   if (registry.list().length === 0) {
     logger.warn('No IM adapters are enabled; bridge control API will run without active IM connections');
   }
@@ -160,6 +186,9 @@ async function runBridgeCommand(configPath?: string): Promise<void> {
     host: config.control.host,
     port: config.control.port,
     token: config.control.token,
+    ...(config.control.sendTimeoutMs !== undefined
+      ? { requestTimeoutMs: config.control.sendTimeoutMs + 30_000 }
+      : {}),
     logger,
   });
 
@@ -202,6 +231,7 @@ async function runMcpCommand(options: { bridgeUrl?: string; token?: string }): P
     baseUrl: clientConfig.bridgeUrl,
     token: clientConfig.token,
     timeoutMs: clientConfig.timeoutMs,
+    sendTimeoutMs: clientConfig.sendTimeoutMs,
   });
 
   const server = await startMcpStdioServer(client);

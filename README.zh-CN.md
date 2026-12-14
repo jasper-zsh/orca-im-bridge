@@ -5,6 +5,7 @@
 可扩展的 IM 桥接器（**MCP + Webhook**），用于将 Orca 暂未原生支持的即时通讯平台接入 Orca Bot 与 Agent。当前内置适配器：
 - **`wecom`**：企业微信智能机器人 WebSocket 长连接模式（无需公网 IP 或域名）。
 - **`wecom-app`**：企业微信自建应用 HTTPS 回调 + 服务端 API 模式（原生支持通过企微「微信插件 / 原微工作台」在个人微信内双向收发与无限主动推送，详见 [docs/wecom-app.md](docs/wecom-app.md)）。
+- **`discord`**：纯出站 Discord REST API v10 / Webhook 适配器（绝不占用 Discord Gateway 长连接），内置字符上限 + 5 Embed 展开上限双约束智能分片与附件上传（详见 [docs/discord.md](docs/discord.md)）。
 
 ## 架构概览
 
@@ -35,6 +36,7 @@ flowchart LR
 - **可扩展多适配器注册表（`src/adapters/`）**：通过统一的 `IMAdapter` 接口与 `AdapterRegistry`，新增个人微信、飞书、钉钉等适配器时无需修改 Webhook 转发器或 MCP Server。
 - **适配 Orca `webhook.call` 的扁平 JSON**：顶层字段包含 `adapter`、`chat_id`、`chat_type`、`sender_id`、`reply_token`、`text`、`message_id`、`subject`，直接支持 Orca 的 `where=`、`pick=` 与 `subject-from=` 过滤。
 - **极简 MCP 工具集**：仅暴露 4 个精简工具（`im_send_message`、`im_reply_message`、`im_list_chats`、`im_bridge_status`），尽量降低 Agent 上下文 Token 消耗。
+- **Discord 双约束智能分片（`discord`）**：默认纯出站 REST / Webhook 模式，支持 Bot Token 与频道 Webhook 映射，同时约束单条字符上限（默认 `1950`）与可展开 Embed 上限（默认 `5`，精准区分 `[标签](<url>)` 抑制链接与非抑制预览链接），内置 `429 retry_after` 退避重试与多片长文超时保护，详见 [docs/discord.md](docs/discord.md)。
 
 ---
 
@@ -170,7 +172,7 @@ MCP 服务以 `stdio` 模式运行（`orca-im-bridge mcp`），通过本地 HTTP
 
 | 工具名 | 只读 | 说明 |
 | --- | --- | --- |
-| `im_send_message` | 否 | 向指定 `chat_id` 主动发送文本/Markdown 消息（默认使用 `wecom` 适配器）。 |
+| `im_send_message` | 否 | 向指定 `chat_id` 主动发送文本/Markdown/附件消息（支持 `wecom`、`wecom-app`、`discord` 适配器），多分片时返回 `chunkCount` 与 `providerMessageIds`。 |
 | `im_reply_message` | 否 | 使用入站事件中的 `reply_token` 回复消息（过期或已用时自动降级为主动发送），或直接使用 `chat_id` 回复。 |
 | `im_list_chats` | 是 | 列出预配置与自动发现的会话列表（`chat_id`、`chat_type`、`adapter`、`last_seen_at`、`label`）。 |
 | `im_bridge_status` | 是 | 查询桥接器运行状态及各适配器连接健康情况。 |

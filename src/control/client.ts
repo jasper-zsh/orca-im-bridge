@@ -5,6 +5,7 @@ import type {
   ReplyMessageInput,
   SendMessageInput,
 } from '../bridge/service.js';
+import { DEFAULT_CONTROL_SEND_TIMEOUT_MS, DEFAULT_CONTROL_TIMEOUT_MS } from '../config/index.js';
 import type { ChatRecord, ListChatsFilter } from '../store/chat-store.js';
 
 export interface BridgeClient {
@@ -40,7 +41,10 @@ export class DirectBridgeClient implements BridgeClient {
 export interface HttpBridgeClientOptions {
   baseUrl: string;
   token?: string;
+  /** Timeout for fast control queries such as /v1/status and /v1/chats (default: 15000ms). */
   timeoutMs?: number;
+  /** Timeout for multi-chunk outbound delivery routes /v1/messages/send and /v1/messages/reply (default: 90000ms). */
+  sendTimeoutMs?: number;
   fetchFn?: typeof fetch;
 }
 
@@ -51,36 +55,49 @@ export class HttpBridgeClient implements BridgeClient {
   private readonly baseUrl: string;
   private readonly token?: string;
   private readonly timeoutMs: number;
+  private readonly sendTimeoutMs: number;
   private readonly fetchFn: typeof fetch;
 
   constructor(options: HttpBridgeClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
     this.token = options.token;
-    this.timeoutMs = options.timeoutMs ?? 15_000;
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_CONTROL_TIMEOUT_MS;
+    this.sendTimeoutMs =
+      options.sendTimeoutMs ?? Math.max(this.timeoutMs, DEFAULT_CONTROL_SEND_TIMEOUT_MS);
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
   async sendMessage(input: SendMessageInput): Promise<SendResult> {
-    return this.request<SendResult>('POST', '/v1/messages/send', {
-      ...(input.adapter ? { adapter: input.adapter } : {}),
-      ...(input.chatId ? { chat_id: input.chatId } : {}),
-      ...(input.chatType ? { chat_type: input.chatType } : {}),
-      ...(input.text ? { text: input.text } : {}),
-      ...(input.format ? { format: input.format } : {}),
-      ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
-    });
+    return this.request<SendResult>(
+      'POST',
+      '/v1/messages/send',
+      {
+        ...(input.adapter ? { adapter: input.adapter } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.chatType ? { chat_type: input.chatType } : {}),
+        ...(input.text ? { text: input.text } : {}),
+        ...(input.format ? { format: input.format } : {}),
+        ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
+      },
+      this.sendTimeoutMs,
+    );
   }
 
   async replyMessage(input: ReplyMessageInput): Promise<SendResult> {
-    return this.request<SendResult>('POST', '/v1/messages/reply', {
-      ...(input.adapter ? { adapter: input.adapter } : {}),
-      ...(input.replyToken ? { reply_token: input.replyToken } : {}),
-      ...(input.chatId ? { chat_id: input.chatId } : {}),
-      ...(input.chatType ? { chat_type: input.chatType } : {}),
-      ...(input.text ? { text: input.text } : {}),
-      ...(input.format ? { format: input.format } : {}),
-      ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
-    });
+    return this.request<SendResult>(
+      'POST',
+      '/v1/messages/reply',
+      {
+        ...(input.adapter ? { adapter: input.adapter } : {}),
+        ...(input.replyToken ? { reply_token: input.replyToken } : {}),
+        ...(input.chatId ? { chat_id: input.chatId } : {}),
+        ...(input.chatType ? { chat_type: input.chatType } : {}),
+        ...(input.text ? { text: input.text } : {}),
+        ...(input.format ? { format: input.format } : {}),
+        ...(input.media ? { media_path: input.media.filePath, media_type: input.media.type } : {}),
+      },
+      this.sendTimeoutMs,
+    );
   }
 
   async listChats(filter: ListChatsFilter = {}): Promise<ChatRecord[]> {
@@ -91,15 +108,20 @@ export class HttpBridgeClient implements BridgeClient {
 
     const query = params.toString();
     const path = query ? `/v1/chats?${query}` : '/v1/chats';
-    const data = await this.request<{ chats: ChatRecord[] }>('GET', path);
+    const data = await this.request<{ chats: ChatRecord[] }>('GET', path, undefined, this.timeoutMs);
     return data.chats;
   }
 
   async getStatus(): Promise<BridgeStatus> {
-    return this.request<BridgeStatus>('GET', '/v1/status');
+    return this.request<BridgeStatus>('GET', '/v1/status', undefined, this.timeoutMs);
   }
 
-  private async request<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  private async request<T>(
+    method: 'GET' | 'POST',
+    path: string,
+    body?: unknown,
+    timeoutMs: number = this.timeoutMs,
+  ): Promise<T> {
     const url = `${this.baseUrl}${path}`;
     const headers: Record<string, string> = {};
     if (this.token) {
@@ -115,10 +137,19 @@ export class HttpBridgeClient implements BridgeClient {
         method,
         headers,
         ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-        signal: AbortSignal.timeout(this.timeoutMs),
+        signal: AbortSignal.timeout(timeoutMs),
       });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
+      const isTimeout =
+        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+      if (isTimeout) {
+        throw new BridgeError(
+          'UPSTREAM_ERROR',
+          504,
+          `Bridge daemon request ${method} ${path} at ${this.baseUrl} timed out after ${timeoutMs}ms (${reason}).`,
+        );
+      }
       throw new BridgeError(
         'UPSTREAM_ERROR',
         503,

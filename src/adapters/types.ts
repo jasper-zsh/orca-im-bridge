@@ -48,8 +48,10 @@ export interface SendResult {
   chatId: string;
   deliveryMethod: string;
   messageId?: string;
+  providerMessageId?: string;
   chunkCount?: number;
   messageIds?: string[];
+  providerMessageIds?: string[];
   deliveryMethods?: string[];
 }
 
@@ -72,14 +74,22 @@ export interface AdapterStatus {
 
 export type InboundMessageHandler = (message: InboundMessage) => void | Promise<void>;
 
+export interface AdapterConfiguredChat {
+  chatId: string;
+  chatType: ChatType;
+  label?: string;
+}
+
 /**
- * Contract implemented by each IM platform adapter (e.g. WeCom, future WeChat).
+ * Contract implemented by each IM platform adapter (e.g. WeCom, Discord, future platforms).
  */
 export interface IMAdapter {
   readonly name: string;
   readonly accountId: string;
   readonly defaultChatId?: string;
   readonly defaultChatLabel?: string;
+  readonly defaultChatType?: ChatType;
+  readonly configuredChats?: readonly AdapterConfiguredChat[];
 
   onMessage(handler: InboundMessageHandler): () => void;
   start(): Promise<void>;

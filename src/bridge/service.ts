@@ -75,12 +75,29 @@ export class BridgeService {
   async start(): Promise<void> {
     await this.chatStore.load();
     for (const adapter of this.registry.list()) {
+      if (adapter.configuredChats) {
+        for (const chat of adapter.configuredChats) {
+          this.chatStore.ensureConfiguredChat({
+            adapter: adapter.name,
+            chatId: chat.chatId,
+            chatType: chat.chatType,
+            ...(chat.label ? { label: chat.label } : {}),
+          });
+        }
+      }
       if (adapter.defaultChatId) {
+        const existingDefault = adapter.configuredChats?.find(
+          (chat) => chat.chatId === adapter.defaultChatId,
+        );
         this.chatStore.ensureConfiguredChat({
           adapter: adapter.name,
           chatId: adapter.defaultChatId,
-          chatType: 'direct',
-          ...(adapter.defaultChatLabel ? { label: adapter.defaultChatLabel } : {}),
+          chatType: existingDefault?.chatType ?? adapter.defaultChatType ?? 'direct',
+          ...(adapter.defaultChatLabel
+            ? { label: adapter.defaultChatLabel }
+            : existingDefault?.label
+              ? { label: existingDefault.label }
+              : {}),
         });
       }
     }

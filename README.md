@@ -5,6 +5,7 @@
 Extensible IM bridge (**MCP + Webhook**) connecting IM platforms not natively supported by Orca to Orca Bots and Agents. Supported adapters:
 - **`wecom`**: WeCom AI Bot WebSocket long-connection mode (no public IP or domain required).
 - **`wecom-app`**: WeCom Self-Built Application HTTPS callback + REST API mode (supports personal WeChat via WeCom's WeChat Plugin / 微工作台; see [docs/wecom-app.md](docs/wecom-app.md)).
+- **`discord`**: Pure outbound Discord REST API v10 & Webhook adapter with dual character/embed-cap smart chunking and attachment uploads (never opens Discord Gateway WebSocket; see [docs/discord.md](docs/discord.md)).
 
 ## Architecture
 
@@ -35,6 +36,7 @@ flowchart LR
 - **Adapter Registry (`src/adapters/`)**: Clean `IMAdapter` interface and `AdapterRegistry` allow adding future adapters (e.g., personal WeChat) without touching the webhook forwarder, chat store, or MCP tools.
 - **Orca-friendly flat webhook payload**: Top-level JSON fields (`adapter`, `chat_id`, `chat_type`, `sender_id`, `reply_token`, `text`, `message_id`, `subject`) work directly with Orca's `webhook.call` `where=`, `pick=`, and `subject-from=` filters.
 - **Minimal MCP token footprint**: Exposes only 4 focused tools (`im_send_message`, `im_reply_message`, `im_list_chats`, `im_bridge_status`).
+- **Discord embed-safe smart chunking (`discord`)**: Splits long Markdown reports while enforcing both Discord's 2,000-character limit (`maxMessageChars: 1950`) and 5-embed expansion cap (`maxEmbedsPerMessage: 5`), preserving native Markdown and `<url>` suppression, handling `429 retry_after` backoff, and supporting both Bot Token REST and per-channel Webhooks (`?wait=true`). See [docs/discord.md](docs/discord.md).
 
 ---
 
@@ -213,7 +215,7 @@ Register as a `stdio` upstream server in `mcpproxy` using:
 
 | Tool | Read-Only | Purpose |
 | --- | --- | --- |
-| `im_send_message` | No | Proactively send a text/markdown message to a `chat_id` on an adapter (`wecom` default). |
+| `im_send_message` | No | Proactively send a text, markdown, or media message to a `chat_id` on an adapter (`wecom`, `wecom-app`, or `discord`); returns `chunkCount` and `providerMessageIds` for multi-chunk deliveries. |
 | `im_reply_message` | No | Reply to an inbound message using its `reply_token` (with automatic `chat_id` fallback). |
 | `im_list_chats` | Yes | List configured and recently discovered chats (`chat_id`, `chat_type`, `adapter`, `last_seen_at`, `label`). |
 | `im_bridge_status` | Yes | Report bridge uptime, webhook count, and connected adapter health. |

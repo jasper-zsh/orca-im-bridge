@@ -5,7 +5,8 @@
   "control": {
     "host": "127.0.0.1",
     "port": 14190,
-    "token": "replace-with-strong-random-control-token"
+    "token": "replace-with-strong-random-control-token",
+    "sendTimeoutMs": 90000
   },
   "adapters": {
     "wecom": {
@@ -21,7 +22,7 @@
       "agentId": 1000002,
       "secret": "replace-with-your-app-secret",
       "token": "replace-with-callback-token",
-      "encodingAesKey": "replace-with-43-char-base64-encoding-aes-key",
+      "encodingAesKey": "replace-with-43char-base64-encoding-aes-key",
       "allowedUsers": ["your-wecom-userid"],
       "defaultChatId": "your-wecom-userid",
       "defaultChatLabel": "Owner Direct",
@@ -35,6 +36,29 @@
       "maxTextBytes": 2000,
       "chunkDelayMs": 200,
       "mediaDir": ".orca-im-bridge/inbox-media"
+    },
+    "discord": {
+      "enabled": false,
+      "botToken": "replace-with-your-discord-bot-token",
+      "defaultChatId": "123456789012345678",
+      "defaultChatLabel": "Daily Digest",
+      "channels": {
+        "123456789012345678": "Daily Digest",
+        "234567890123456789": "Build Alerts"
+      },
+      "allowedChannels": [
+        "123456789012345678",
+        "234567890123456789"
+      ],
+      "webhooks": {
+        "234567890123456789": "https://discord.com/api/webhooks/234567890123456789/replace-with-webhook-token"
+      },
+      "maxMessageChars": 1950,
+      "maxEmbedsPerMessage": 5,
+      "addPartPrefix": false,
+      "chunkDelayMs": 350,
+      "maxRetries": 4,
+      "requestTimeoutMs": 15000
     }
   },
   "webhooks": [

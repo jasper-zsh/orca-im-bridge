@@ -15,7 +15,9 @@ const SECRET_KEY_PATTERN = /secret|token|authorization|password|apikey|api_key|e
 function sanitizeLogString(value: string): string {
   return value
     .replace(/([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1***:***@')
-    .replace(/([?&](?:access_token|corpsecret|secret|token)=)[^&\s]+/gi, '$1[REDACTED]');
+    .replace(/([?&](?:access_token|corpsecret|secret|token)=)[^&\s]+/gi, '$1[REDACTED]')
+    .replace(/(\/webhooks\/[^/\s?#]+\/)([^/\s?#]+)/gi, '$1[REDACTED]')
+    .replace(/\b(Bot|Bearer)\s+[A-Za-z0-9._-]{8,}/g, '$1 [REDACTED]');
 }
 
 export interface LogSink {
@@ -143,7 +145,7 @@ export class AppLogger {
       ts: new Date().toISOString(),
       level,
       scope: this.scope,
-      msg,
+      msg: sanitizeLogString(msg),
     };
     if (meta && Object.keys(meta).length > 0) {
       payload.meta = redactLogValue(meta);

@@ -46,6 +46,7 @@ export interface ControlHttpServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  requestTimeoutMs?: number;
   logger?: AppLogger;
 }
 
@@ -68,6 +69,7 @@ export class ControlHttpServer {
   private readonly host: string;
   private readonly port: number;
   private readonly tokenDigest?: Buffer;
+  private readonly requestTimeoutMs?: number;
   private readonly logger: AppLogger;
   private server?: Server;
 
@@ -76,6 +78,7 @@ export class ControlHttpServer {
     this.host = options.host ?? '127.0.0.1';
     this.port = options.port ?? DEFAULT_CONTROL_PORT;
     this.tokenDigest = options.token ? sha256(options.token) : undefined;
+    this.requestTimeoutMs = options.requestTimeoutMs;
     this.logger = (options.logger ?? new AppLogger()).child('control-http');
   }
 
@@ -93,6 +96,9 @@ export class ControlHttpServer {
     const server = createServer((req, res) => {
       void this.handleRequest(req, res);
     });
+    if (this.requestTimeoutMs !== undefined) {
+      server.requestTimeout = Math.max(server.requestTimeout, this.requestTimeoutMs);
+    }
     this.server = server;
 
     await new Promise<void>((resolve, reject) => {

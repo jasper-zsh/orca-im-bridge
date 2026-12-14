@@ -54,12 +54,14 @@ export function createImBridgeMcpServer(
           .string()
           .min(1)
           .optional()
-          .describe('IM adapter name (defaults to bridge default, e.g. "wecom" or "wecom-app")'),
+          .describe('IM adapter name (defaults to bridge default, e.g. "wecom", "wecom-app", or "discord")'),
         chat_id: z
           .string()
           .min(1)
           .optional()
-          .describe('Target chat ID (group chatid or direct userid); optional when adapter defaultChatId is configured'),
+          .describe(
+            'Target chat or channel ID (e.g. group chatid, direct userid, or Discord channel snowflake); optional when adapter defaultChatId is configured',
+          ),
         chat_type: z
           .enum(['group', 'direct'])
           .optional()
@@ -203,7 +205,7 @@ export function createImBridgeMcpServer(
           .string()
           .min(1)
           .optional()
-          .describe('Filter by adapter name (e.g. "wecom")'),
+          .describe('Filter by adapter name (e.g. "wecom", "wecom-app", or "discord")'),
         chat_type: z
           .enum(['group', 'direct'])
           .optional()

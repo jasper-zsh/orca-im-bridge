@@ -10,11 +10,14 @@ const LogLevelSchema = z.enum(['debug', 'info', 'warn', 'error', 'silent']);
  * Avoids WHATWG Fetch bad-port blocked ports such as 4190 (RFC 5804 ManageSieve).
  */
 export const DEFAULT_CONTROL_PORT = 14190;
+export const DEFAULT_CONTROL_TIMEOUT_MS = 15_000;
+export const DEFAULT_CONTROL_SEND_TIMEOUT_MS = 90_000;
 
 export const ControlConfigSchema = z.object({
   host: z.string().trim().min(1).default('127.0.0.1'),
   port: z.number().int().min(0).max(65535).default(DEFAULT_CONTROL_PORT),
   token: z.string().trim().min(1).optional(),
+  sendTimeoutMs: z.number().int().positive().optional(),
 });
 
 export const WeComAdapterConfigSchema = z.object({
@@ -81,6 +84,62 @@ export const WeComAppAdapterConfigSchema = z.object({
   requestTimeoutMs: z.number().int().positive().default(15_000),
 });
 
+export const DiscordChannelEntrySchema = z.union([
+  z.string().trim().min(1),
+  z.object({
+    label: z.string().trim().min(1),
+    chatType: z.enum(['group', 'direct']).optional(),
+  }),
+]);
+
+export const DiscordAdapterConfigSchema = z
+  .object({
+    enabled: z.boolean().default(true),
+    botToken: z.string().trim().min(1).optional(),
+    webhooks: z
+      .record(
+        z.string().trim().min(1),
+        z.string().trim().url('Discord webhook URL must be a valid HTTP(S) URL'),
+      )
+      .optional(),
+    defaultChatId: z.string().trim().min(1).optional(),
+    defaultChatLabel: z.string().trim().min(1).optional(),
+    channels: z.record(z.string().trim().min(1), DiscordChannelEntrySchema).optional(),
+    knownChats: z.record(z.string().trim().min(1), DiscordChannelEntrySchema).optional(),
+    allowedChannels: z.array(z.string().trim().min(1)).optional(),
+    outboundProxyUrl: z
+      .string()
+      .trim()
+      .url('outboundProxyUrl must be a valid HTTP(S) URL')
+      .optional(),
+    apiBaseUrl: z
+      .string()
+      .trim()
+      .url('apiBaseUrl must be a valid HTTP(S) URL')
+      .default('https://discord.com/api/v10'),
+    maxMessageChars: z.number().int().min(500).max(2000).default(1950),
+    maxEmbedsPerMessage: z.number().int().min(1).max(10).default(5),
+    addPartPrefix: z.boolean().default(false),
+    chunkDelayMs: z.number().int().min(0).max(10_000).default(350),
+    maxRetries: z.number().int().min(0).max(10).default(4),
+    requestTimeoutMs: z.number().int().positive().default(15_000),
+    verifyOnStart: z.boolean().default(true),
+  })
+  .superRefine((data, ctx) => {
+    if (!data.enabled) {
+      return;
+    }
+    const hasBot = Boolean(data.botToken);
+    const hasWebhooks = Boolean(data.webhooks && Object.keys(data.webhooks).length > 0);
+    if (!hasBot && !hasWebhooks) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['botToken'],
+        message: 'Discord adapter requires botToken or at least one entry in webhooks when enabled',
+      });
+    }
+  });
+
 export const WebhookFiltersSchema = z.object({
   adapters: z.array(z.string().trim().min(1)).optional(),
   chatTypes: z.array(z.enum(['group', 'direct'])).optional(),
@@ -120,6 +179,7 @@ export const BridgeConfigSchema = z.object({
     .object({
       wecom: WeComAdapterConfigSchema.optional(),
       wecomApp: WeComAppAdapterConfigSchema.optional(),
+      discord: DiscordAdapterConfigSchema.optional(),
     })
     .default({}),
   webhooks: z.array(WebhookTargetEntrySchema).default([]),
@@ -130,6 +190,8 @@ export type ControlConfig = z.infer<typeof ControlConfigSchema>;
 export type WeComAdapterConfig = z.infer<typeof WeComAdapterConfigSchema>;
 export type WeComAppCallbackConfig = z.infer<typeof WeComAppCallbackConfigSchema>;
 export type WeComAppAdapterConfig = z.infer<typeof WeComAppAdapterConfigSchema>;
+export type DiscordChannelEntry = z.infer<typeof DiscordChannelEntrySchema>;
+export type DiscordAdapterConfig = z.infer<typeof DiscordAdapterConfigSchema>;
 export type WebhookFilters = z.infer<typeof WebhookFiltersSchema>;
 export type WebhookTargetConfig = z.infer<typeof WebhookTargetConfigSchema>;
 export type ConfiguredChat = z.infer<typeof ConfiguredChatSchema>;
@@ -145,6 +207,7 @@ export interface McpClientConfig {
   bridgeUrl: string;
   token?: string;
   timeoutMs: number;
+  sendTimeoutMs?: number;
   logLevel: LogLevel;
 }
 
@@ -152,6 +215,7 @@ export interface LoadMcpClientConfigOptions {
   bridgeUrl?: string;
   token?: string;
   timeoutMs?: number;
+  sendTimeoutMs?: number;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -164,6 +228,39 @@ function parseOptionalInt(raw: string | undefined, name: string): number | undef
     throw new Error(`Invalid integer for ${name}: "${raw}"`);
   }
   return value;
+}
+
+function parseOptionalBool(raw: string | undefined, name: string): boolean | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  const lower = raw.trim().toLowerCase();
+  if (lower === 'true' || lower === '1' || lower === 'yes') {
+    return true;
+  }
+  if (lower === 'false' || lower === '0' || lower === 'no') {
+    return false;
+  }
+  throw new Error(`Invalid boolean for ${name}: "${raw}"`);
+}
+
+function parseOptionalJsonRecord(
+  raw: string | undefined,
+  name: string,
+): Record<string, unknown> | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error(`Invalid JSON object for ${name}`);
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    throw new Error(`${name} must be a JSON object`);
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function readJsonFile(filePath: string): Record<string, unknown> {
@@ -228,6 +325,13 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
   }
   if (env.BRIDGE_CONTROL_TOKEN) {
     existingControl.token = env.BRIDGE_CONTROL_TOKEN;
+  }
+  const envSendTimeoutMs = parseOptionalInt(
+    env.BRIDGE_CONTROL_SEND_TIMEOUT_MS,
+    'BRIDGE_CONTROL_SEND_TIMEOUT_MS',
+  );
+  if (envSendTimeoutMs !== undefined) {
+    existingControl.sendTimeoutMs = envSendTimeoutMs;
   }
   merged.control = existingControl;
 
@@ -340,6 +444,78 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
 
     existingAdapters.wecomApp = wecomApp;
   }
+
+  const existingDiscord =
+    typeof existingAdapters.discord === 'object' &&
+    existingAdapters.discord !== null &&
+    !Array.isArray(existingAdapters.discord)
+      ? { ...(existingAdapters.discord as Record<string, unknown>) }
+      : undefined;
+
+  const hasDiscordEnv = Boolean(
+    env.DISCORD_BOT_TOKEN ||
+      env.DISCORD_WEBHOOKS_JSON ||
+      env.DISCORD_DEFAULT_CHAT_ID ||
+      env.DISCORD_DEFAULT_CHAT_LABEL ||
+      env.DISCORD_CHANNELS_JSON ||
+      env.DISCORD_ALLOWED_CHANNELS ||
+      env.DISCORD_OUTBOUND_PROXY_URL ||
+      env.DISCORD_API_BASE_URL ||
+      env.DISCORD_MAX_MESSAGE_CHARS ||
+      env.DISCORD_MAX_EMBEDS_PER_MESSAGE ||
+      env.DISCORD_ADD_PART_PREFIX ||
+      env.DISCORD_CHUNK_DELAY_MS ||
+      env.DISCORD_MAX_RETRIES ||
+      env.DISCORD_REQUEST_TIMEOUT_MS,
+  );
+
+  if (existingDiscord || hasDiscordEnv) {
+    const discord: Record<string, unknown> = { ...(existingDiscord ?? {}) };
+    if (env.DISCORD_BOT_TOKEN) discord.botToken = env.DISCORD_BOT_TOKEN.trim();
+    const envWebhooks = parseOptionalJsonRecord(env.DISCORD_WEBHOOKS_JSON, 'DISCORD_WEBHOOKS_JSON');
+    if (envWebhooks !== undefined) discord.webhooks = envWebhooks;
+    if (env.DISCORD_DEFAULT_CHAT_ID) discord.defaultChatId = env.DISCORD_DEFAULT_CHAT_ID.trim();
+    if (env.DISCORD_DEFAULT_CHAT_LABEL) {
+      discord.defaultChatLabel = env.DISCORD_DEFAULT_CHAT_LABEL.trim();
+    }
+    const envChannels = parseOptionalJsonRecord(env.DISCORD_CHANNELS_JSON, 'DISCORD_CHANNELS_JSON');
+    if (envChannels !== undefined) discord.channels = envChannels;
+    if (env.DISCORD_ALLOWED_CHANNELS !== undefined) {
+      discord.allowedChannels = env.DISCORD_ALLOWED_CHANNELS.split(',')
+        .map((item) => item.trim())
+        .filter((item) => item.length > 0);
+    }
+    if (env.DISCORD_OUTBOUND_PROXY_URL) {
+      discord.outboundProxyUrl = env.DISCORD_OUTBOUND_PROXY_URL.trim();
+    }
+    if (env.DISCORD_API_BASE_URL) {
+      discord.apiBaseUrl = env.DISCORD_API_BASE_URL.trim();
+    }
+    const maxMessageChars = parseOptionalInt(
+      env.DISCORD_MAX_MESSAGE_CHARS,
+      'DISCORD_MAX_MESSAGE_CHARS',
+    );
+    if (maxMessageChars !== undefined) discord.maxMessageChars = maxMessageChars;
+    const maxEmbedsPerMessage = parseOptionalInt(
+      env.DISCORD_MAX_EMBEDS_PER_MESSAGE,
+      'DISCORD_MAX_EMBEDS_PER_MESSAGE',
+    );
+    if (maxEmbedsPerMessage !== undefined) discord.maxEmbedsPerMessage = maxEmbedsPerMessage;
+    const addPartPrefix = parseOptionalBool(env.DISCORD_ADD_PART_PREFIX, 'DISCORD_ADD_PART_PREFIX');
+    if (addPartPrefix !== undefined) discord.addPartPrefix = addPartPrefix;
+    const chunkDelayMs = parseOptionalInt(env.DISCORD_CHUNK_DELAY_MS, 'DISCORD_CHUNK_DELAY_MS');
+    if (chunkDelayMs !== undefined) discord.chunkDelayMs = chunkDelayMs;
+    const maxRetries = parseOptionalInt(env.DISCORD_MAX_RETRIES, 'DISCORD_MAX_RETRIES');
+    if (maxRetries !== undefined) discord.maxRetries = maxRetries;
+    const requestTimeoutMs = parseOptionalInt(
+      env.DISCORD_REQUEST_TIMEOUT_MS,
+      'DISCORD_REQUEST_TIMEOUT_MS',
+    );
+    if (requestTimeoutMs !== undefined) discord.requestTimeoutMs = requestTimeoutMs;
+
+    existingAdapters.discord = discord;
+  }
+
   merged.adapters = existingAdapters;
 
   if (env.ORCA_WEBHOOK_URL && env.ORCA_WEBHOOK_URL.trim() !== '') {
@@ -381,7 +557,8 @@ export function loadBridgeConfig(options: LoadBridgeConfigOptions = {}): BridgeC
 const McpClientConfigSchema = z.object({
   bridgeUrl: z.string().url('Bridge control URL must be a valid HTTP(S) URL'),
   token: z.string().min(1).optional(),
-  timeoutMs: z.number().int().positive().default(15_000),
+  timeoutMs: z.number().int().positive().default(DEFAULT_CONTROL_TIMEOUT_MS),
+  sendTimeoutMs: z.number().int().positive().optional(),
   logLevel: LogLevelSchema.default('info'),
 });
 
@@ -395,13 +572,19 @@ export function loadMcpClientConfig(options: LoadMcpClientConfigOptions = {}): M
   const bridgeUrl = options.bridgeUrl ?? env.BRIDGE_CONTROL_URL?.trim() ?? `http://${host}:${port}`;
   const token = options.token ?? (env.BRIDGE_CONTROL_TOKEN?.trim() || undefined);
   const timeoutMs =
-    options.timeoutMs ?? parseOptionalInt(env.BRIDGE_CONTROL_TIMEOUT_MS, 'BRIDGE_CONTROL_TIMEOUT_MS') ?? 15_000;
+    options.timeoutMs ??
+    parseOptionalInt(env.BRIDGE_CONTROL_TIMEOUT_MS, 'BRIDGE_CONTROL_TIMEOUT_MS') ??
+    DEFAULT_CONTROL_TIMEOUT_MS;
+  const sendTimeoutMs =
+    options.sendTimeoutMs ??
+    parseOptionalInt(env.BRIDGE_CONTROL_SEND_TIMEOUT_MS, 'BRIDGE_CONTROL_SEND_TIMEOUT_MS');
   const logLevel = env.LOG_LEVEL?.trim() || 'info';
 
   const parsed = McpClientConfigSchema.safeParse({
     bridgeUrl,
     token,
     timeoutMs,
+    ...(sendTimeoutMs !== undefined ? { sendTimeoutMs } : {}),
     logLevel,
   });
   if (!parsed.success) {
