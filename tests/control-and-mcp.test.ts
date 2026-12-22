@@ -2,6 +2,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import type { BaseMessage, SendMsgBody, WSClientEventMap, WsFrame, WsFrameHeaders } from '@wecom/aibot-node-sdk';
 import { createServer, type Server } from 'node:http';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AdapterRegistry } from '../src/adapters/registry.js';
@@ -14,8 +17,9 @@ import { createImBridgeMcpServer } from '../src/mcp/server.js';
 import { ChatStore } from '../src/store/chat-store.js';
 import { utf8ByteLength } from '../src/utils/markdown-chunker.js';
 import { WebhookForwarder, type OrcaWebhookPayload } from '../src/webhook/index.js';
+import { MockWeComMediaMethods } from './helpers/wecom-ws.js';
 
-class IntegrationMockWeComWs implements WeComWsClientLike {
+class IntegrationMockWeComWs extends MockWeComMediaMethods implements WeComWsClientLike {
   isConnected = false;
   sendMessageCalls: Array<{ chatId: string; body: SendMsgBody }> = [];
   replyStreamCalls: Array<{ reqId: string; content: string; finish?: boolean }> = [];
@@ -308,13 +312,11 @@ describe('Control HTTP API + MCP Server End-to-End Integration', () => {
       ok: true,
       adapter: 'wecom',
       chatId: 'wrOpsGroup',
-      deliveryMethod: 'response_url',
+      deliveryMethod: 'aibot_respond_msg',
+      messageId: 'req-e2e-1',
     });
-    expect(responseUrlBodies).toHaveLength(1);
-    expect(JSON.parse(responseUrlBodies[0]!)).toEqual({
-      msgtype: 'markdown',
-      markdown: { content: 'All green!' },
-    });
+    expect(responseUrlBodies).toHaveLength(0);
+    expect(mockWs.replyStreamCalls).toContainEqual({ reqId: 'req-e2e-1', content: 'All green!', finish: true });
 
     // 6. Call im_send_message proactively
     const sendCall = await mcpClient.callTool({
@@ -409,13 +411,12 @@ describe('Control HTTP API + MCP Server End-to-End Integration', () => {
     }>(longReplyCall);
 
     expect(parsedLongReply.ok).toBe(true);
-    expect(parsedLongReply.deliveryMethod).toBe('response_url');
+    expect(parsedLongReply.deliveryMethod).toBe('aibot_respond_msg');
     expect(parsedLongReply.chunkCount).toBeGreaterThan(1);
-    expect(responseUrlBodies).toHaveLength(1);
+    expect(responseUrlBodies).toHaveLength(0);
     expect(mockWs.sendMessageCalls).toHaveLength(parsedLongReply.chunkCount! - 1);
 
-    const firstBody = JSON.parse(responseUrlBodies[0]!) as { markdown: { content: string } };
-    expect(utf8ByteLength(firstBody.markdown.content)).toBeLessThanOrEqual(4000);
+    expect(utf8ByteLength(mockWs.replyStreamCalls.at(-1)!.content)).toBeLessThanOrEqual(4000);
     for (const sent of mockWs.sendMessageCalls) {
       expect(sent.chatId).toBe('wrOpsGroup');
       expect(sent.body.msgtype).toBe('markdown');
@@ -424,5 +425,36 @@ describe('Control HTTP API + MCP Server End-to-End Integration', () => {
         expect(sent.body.markdown.content).toContain('| 模块 | 负责人 | 周报详情与核心进展 |\n| --- | --- | --- |');
       }
     }
+
+    // Native media survives the MCP -> control API -> service boundary.
+    const mediaDir = await mkdtemp(join(tmpdir(), 'wecom-mcp-media-'));
+    cleanupCallbacks.push(() => rm(mediaDir, { recursive: true, force: true }));
+    const mediaPath = join(mediaDir, 'report.txt');
+    await writeFile(mediaPath, 'offline report');
+    const mediaSend = await mcpClient.callTool({
+      name: 'im_send_message',
+      arguments: { chat_id: 'explicit-user', media_path: mediaPath, media_type: 'file' },
+    });
+    expect(mediaSend.isError).toBeFalsy();
+    expect(mockWs.sendMediaMessage).toHaveBeenCalledWith('explicit-user', 'file', 'uploaded-media');
+
+    const mediaReply = await mcpClient.callTool({
+      name: 'im_reply_message',
+      arguments: { reply_token: webhookPayloads[1]!.reply_token, media_path: mediaPath, media_type: 'image', text: '附件说明' },
+    });
+    expect(mediaReply.isError).toBeFalsy();
+    expect(mockWs.replyMedia).toHaveBeenCalledWith({ headers: { req_id: 'req-e2e-long' } }, 'image', 'uploaded-media');
+    expect(mockWs.replyStreamCalls.at(-1)).toMatchObject({ reqId: 'req-e2e-long', content: '附件说明' });
+
+    const captionCalls = mockWs.replyStreamCalls.length;
+    mockWs.replyMedia.mockRejectedValueOnce({ headers: { req_id: 'req-e2e-long' }, errcode: 50001 });
+    const mediaFailure = await mcpClient.callTool({
+      name: 'im_reply_message',
+      arguments: { reply_token: webhookPayloads[1]!.reply_token, media_path: mediaPath, text: 'must not send' },
+    });
+    expect(mediaFailure.isError).toBe(true);
+    expect(mediaFailure.content).toEqual([expect.objectContaining({ text: expect.stringContaining('errcode=50001') })]);
+    expect(mockWs.replyStreamCalls).toHaveLength(captionCalls);
+    expect(responseUrlBodies).toHaveLength(0);
   });
 });

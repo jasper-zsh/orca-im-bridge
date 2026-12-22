@@ -40,8 +40,8 @@ export interface SaveWeComReplyInput {
 
 /**
  * Bounded TTL cache mapping opaque `replyToken` values to WeCom reply channels:
- * 1) temporary HTTP `response_url` (~1h, single-use)
- * 2) WebSocket `aibot_respond_msg` using `req_id`
+ * 1) WebSocket `aibot_respond_msg` using `req_id` (reusable within its TTL)
+ * 2) temporary HTTP `response_url` (~1h, single-use compatibility fallback)
  * 3) long-lived `chatId` + `chatType` metadata for proactive `aibot_send_msg` fallback
  */
 export class WeComReplyCache {
@@ -110,7 +110,7 @@ export class WeComReplyCache {
   }
 
   canUseRespondMsg(ctx: WeComReplyContext): boolean {
-    return Boolean(ctx.reqId) && !ctx.respondMsgUsed && this.nowFn() < ctx.respondMsgExpiresAt;
+    return Boolean(ctx.reqId) && this.nowFn() < ctx.respondMsgExpiresAt;
   }
 
   markResponseUrlUsed(replyToken: string): void {

@@ -5,6 +5,7 @@ import type {
   WSClientOptions,
   WsFrame,
   WsFrameHeaders,
+  WSClient,
 } from '@wecom/aibot-node-sdk';
 import type { AppLogger } from '../../logger.js';
 
@@ -12,7 +13,7 @@ import type { AppLogger } from '../../logger.js';
  * Minimal subset of `@wecom/aibot-node-sdk`'s `WSClient` needed by `WeComAdapter`.
  * Keeps the adapter easy to unit test without live network connections.
  */
-export interface WeComWsClientLike {
+export interface WeComWsClientLike extends Pick<WSClient, 'uploadMedia' | 'replyMedia' | 'sendMediaMessage'> {
   readonly isConnected: boolean;
   connect(): unknown;
   disconnect(): void;
