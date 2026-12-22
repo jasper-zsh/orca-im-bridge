@@ -28,10 +28,11 @@ flowchart LR
 
 - **无需公网 IP、域名或手动 AES 加解密**：基于 `@wecom/aibot-node-sdk`，仅凭 `BotID` + `Secret` 建立 WebSocket 长连接。
 - **企业微信三层回复降级通道与多分片顺序投递**：
-  1. `response_url`（回调中的临时回复链接，有效期内单次优先使用）
-  2. `aibot_respond_msg`（通过长连接 `wsClient.replyStream(..., true)` 透传 `req_id` 回复）
-  3. `aibot_send_msg`（当上下文凭据已使用或过期时，自动降级为 `wsClient.sendMessage(chatId, ...)` 主动推送）
+  1. `aibot_respond_msg`（优先通过长连接 `wsClient.replyStream(..., true)` 透传入站 `req_id`，有效期内可继续回复）
+  2. `response_url`（单次 HTTP 兼容回退，仅 JSON 明确返回 `errcode: 0` 才成功）
+  3. `aibot_send_msg`（通过 `wsClient.sendMessage(chatId, ...)` 回退到缓存的原会话）
   - 当长消息拆分为多个分片时，第 1 片沿用上述三层回复链路发送，后续第 `2..N` 片按顺序通过 `aibot_send_msg` 投递（并在结果中返回 `chunkCount`、`deliveryMethods` 与 `messageIds` 元数据）。
+- **企微原生文件和图片**：通过正式 SDK 上传本地附件，再用 WS `replyMedia` 或 `sendMediaMessage` 发送，附件 ACK 成功后才发送说明文字；缺失或不确定的 WS ACK 不会触发自动重发，部分完成的错误会标明已确认部分。ACK 仅代表企微受理，不等于用户端收件。详见[交付与运维说明](docs/wecom-native-delivery.md)。
 - **表格安全的 UTF-8 Markdown 自动分片**：自动按 UTF-8 字节长度（默认 `4000` 字节，在企业微信 `4096` 字节上限内留有安全余量，尤其适配每个汉字占 3 字节的中文长报表）切分出站消息。支持小表格整体保留、大表格按行边界切分并自动重复表头与分隔行、代码块围栏自动闭合与重开、防止孤立表头或悬空标题，以及超长单行在有效 UTF-8 字符/字素边界安全切分。
 - **可扩展多适配器注册表（`src/adapters/`）**：通过统一的 `IMAdapter` 接口与 `AdapterRegistry`，新增个人微信、飞书、钉钉等适配器时无需修改 Webhook 转发器或 MCP Server。
 - **适配 Orca `webhook.call` 的扁平 JSON**：顶层字段包含 `adapter`、`chat_id`、`chat_type`、`sender_id`、`reply_token`、`text`、`message_id`、`subject`，直接支持 Orca 的 `where=`、`pick=` 与 `subject-from=` 过滤。

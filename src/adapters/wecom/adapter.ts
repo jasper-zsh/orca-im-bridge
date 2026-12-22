@@ -1,4 +1,6 @@
 import { WSClient, generateReqId, type BaseMessage, type WSClientEventMap, type WsFrame } from '@wecom/aibot-node-sdk';
+import { open } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { AppLogger } from '../../logger.js';
 import { chunkMarkdown, DEFAULT_MAX_MARKDOWN_BYTES } from '../../utils/markdown-chunker.js';
 import {
@@ -9,6 +11,7 @@ import {
   type InboundMessage,
   type InboundMessageHandler,
   type OutboundMessage,
+  type OutboundMedia,
   type OutboundTarget,
   type ReplyOptions,
   type SendResult,
@@ -16,6 +19,7 @@ import {
 import { normalizeWeComFrame, resolveWeComTarget } from './normalizer.js';
 import { WeComReplyCache, type WeComReplyContext } from './reply-cache.js';
 import type { WeComAdapterOptions, WeComWsClientLike } from './types.js';
+import { assertWeComAck, wecomOperationError, wecomSdkLogger, WeComOperationError } from './outbound.js';
 
 export const DEFAULT_WECOM_MAX_MARKDOWN_BYTES = DEFAULT_MAX_MARKDOWN_BYTES;
 export const DEFAULT_WECOM_CHUNK_DELAY_MS = 150;
@@ -70,15 +74,15 @@ export class WeComAdapter implements IMAdapter {
     this.logger.info('WeCom AI Bot authenticated', { accountId: this.accountId });
   };
 
-  private readonly handleDisconnected: WSClientEventMap['disconnected'] = (reason) => {
+  private readonly handleDisconnected: WSClientEventMap['disconnected'] = () => {
     this.touchEvent();
     if (this.manualStop) {
       this.state = 'stopped';
     } else {
       this.state = 'reconnecting';
-      this.lastError = reason;
+      this.lastError = 'WeCom WebSocket disconnected';
     }
-    this.logger.warn('WeCom WebSocket disconnected', { reason });
+    this.logger.warn('WeCom WebSocket disconnected');
   };
 
   private readonly handleReconnecting: WSClientEventMap['reconnecting'] = (attempt) => {
@@ -89,13 +93,13 @@ export class WeComAdapter implements IMAdapter {
     this.logger.info('WeCom WebSocket reconnecting', { attempt });
   };
 
-  private readonly handleError: WSClientEventMap['error'] = (error) => {
+  private readonly handleError: WSClientEventMap['error'] = () => {
     this.touchEvent();
-    this.lastError = error.message;
+    this.lastError = 'WeCom WebSocket error';
     if (!this.manualStop) {
       this.state = 'error';
     }
-    this.logger.error('WeCom WebSocket error', { error: error.message });
+    this.logger.error('WeCom WebSocket error');
   };
 
   private readonly handleServerKick: WSClientEventMap['event.disconnected_event'] = () => {
@@ -139,7 +143,7 @@ export class WeComAdapter implements IMAdapter {
         ? { reconnectInterval: options.reconnectIntervalMs }
         : {}),
       maxReconnectAttempts: options.maxReconnectAttempts ?? -1,
-      logger: this.logger.toWeComLogger(),
+      logger: wecomSdkLogger(this.logger),
     };
 
     this.wsClient = options.wsClientFactory
@@ -178,10 +182,13 @@ export class WeComAdapter implements IMAdapter {
       throw new BridgeError(
         'REPLY_TOKEN_NOT_FOUND',
         404,
-        `Reply token "${replyToken}" was not found or has expired; pass chat_id to send proactively`,
+        'Reply token was not found or has expired; pass chat_id to send proactively',
       );
     }
 
+    if (content.media) {
+      return this.deliverMedia({ chatId: ctx.chatId, chatType: ctx.chatType }, content, ctx);
+    }
     const chunks = this.prepareChunks(content.text);
     if (chunks.length > 1 && !this.wsClient.isConnected) {
       throw new BridgeError(
@@ -191,14 +198,14 @@ export class WeComAdapter implements IMAdapter {
       );
     }
 
-    const firstResult = await this.deliverFirstReplyChunk(replyToken, ctx, chunks[0]!, options);
+    const firstResult = await this.deliverFirstReplyChunk(replyToken, ctx, chunks[0]!);
     if (chunks.length === 1) {
       return firstResult;
     }
 
     const followUpTarget: OutboundTarget = {
       chatId: firstResult.chatId,
-      chatType: options?.fallbackTarget?.chatType ?? ctx.chatType,
+      chatType: ctx.chatType,
     };
     return this.sendSequentialChunks(
       followUpTarget,
@@ -221,6 +228,9 @@ export class WeComAdapter implements IMAdapter {
       );
     }
 
+    if (content.media) {
+      return this.deliverMedia(target, content);
+    }
     const chunks = this.prepareChunks(content.text);
     if (chunks.length === 1) {
       return this.sendSingleChunk(target, chunks[0]!);
@@ -261,8 +271,17 @@ export class WeComAdapter implements IMAdapter {
     replyToken: string,
     ctx: WeComReplyContext,
     chunkText: string,
-    options?: ReplyOptions,
   ): Promise<SendResult> {
+    if (this.replyCache.canUseRespondMsg(ctx) && this.wsClient.isConnected) {
+      try {
+        return await this.replyTextWs(ctx, chunkText);
+      } catch (error) {
+        // Missing ACKs/timeouts may already have delivered; only a negative ACK is safe to retry.
+        if (!(error instanceof WeComOperationError) || error.outcome !== 'rejected') throw error;
+        this.logger.warn('WeCom WS reply rejected; trying compatibility fallback');
+      }
+    }
+
     if (this.replyCache.canUseResponseUrl(ctx) && ctx.responseUrl) {
       this.replyCache.markResponseUrlUsed(replyToken);
       try {
@@ -273,45 +292,122 @@ export class WeComAdapter implements IMAdapter {
           chatId: ctx.chatId,
           deliveryMethod: 'response_url',
         };
-      } catch (error) {
-        this.logger.warn('WeCom response_url reply failed; falling back to WS reply/send', {
-          chatId: ctx.chatId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+      } catch {
+        this.logger.warn('WeCom response_url did not confirm success; trying WS send');
       }
     }
 
-    if (this.replyCache.canUseRespondMsg(ctx) && ctx.reqId && this.wsClient.isConnected) {
-      this.replyCache.markRespondMsgUsed(replyToken);
+    return this.sendSingleChunk({ chatId: ctx.chatId, chatType: ctx.chatType }, chunkText);
+  }
+
+  private async replyTextWs(ctx: WeComReplyContext, text: string): Promise<SendResult> {
+    this.replyCache.markRespondMsgUsed(ctx.replyToken);
+    try {
+      const ack = await this.wsClient.replyStream(
+        { headers: { req_id: ctx.reqId! } }, generateReqId('stream'), text, true,
+      );
+      assertWeComAck(ack, 'aibot_respond_msg', ctx.reqId);
+      return {
+        ok: true, adapter: this.name, chatId: ctx.chatId,
+        deliveryMethod: 'aibot_respond_msg', messageId: ack.headers.req_id,
+      };
+    } catch (error) {
+      throw wecomOperationError(error, 'aibot_respond_msg', ctx.reqId);
+    }
+  }
+
+  private async readMedia(media: OutboundMedia): Promise<Buffer> {
+    if (!['file', 'image'].includes(media.type) || !media.filePath?.trim()) {
+      throw new BridgeError('INVALID_REQUEST', 400, 'WeCom media requires type file/image and a local file path');
+    }
+    try {
+      const file = await open(media.filePath, 'r');
       try {
-        const streamId = generateReqId('stream');
-        const ack = await this.wsClient.replyStream(
-          { headers: { req_id: ctx.reqId } },
-          streamId,
-          chunkText,
-          true,
-        );
-        this.assertAckSuccess(ack, 'aibot_respond_msg');
-        return {
-          ok: true,
-          adapter: this.name,
-          chatId: ctx.chatId,
-          deliveryMethod: 'aibot_respond_msg',
-          messageId: ack?.headers?.req_id,
-        };
-      } catch (error) {
-        this.logger.warn('WeCom aibot_respond_msg failed; falling back to proactive send', {
-          chatId: ctx.chatId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        const stat = await file.stat();
+        // SDK 1.0.7 supports at most 100 x 512 KiB upload chunks.
+        const maxSize = 100 * 512 * 1024;
+        if (!stat.isFile() || stat.size === 0 || stat.size > maxSize) {
+          throw new BridgeError('INVALID_REQUEST', 400, 'WeCom media must be a nonempty regular file of at most 50 MiB');
+        }
+        const buffer = await file.readFile();
+        if (!buffer.length || buffer.length > maxSize) {
+          throw new BridgeError('INVALID_REQUEST', 400, 'WeCom media size changed outside supported limits');
+        }
+        return buffer;
+      } finally {
+        await file.close();
       }
+    } catch (error) {
+      if (error instanceof BridgeError) throw error;
+      throw new BridgeError('INVALID_REQUEST', 400, 'WeCom media file is missing or unreadable');
+    }
+  }
+
+  private async deliverMedia(target: OutboundTarget, content: OutboundMessage, ctx?: WeComReplyContext): Promise<SendResult> {
+    if (!this.wsClient.isConnected) {
+      throw new BridgeError('ADAPTER_DISCONNECTED', 503, 'WeCom WebSocket is required for media delivery');
+    }
+    const media = content.media!;
+    const buffer = await this.readMedia(media);
+    const captionChunks = content.text.trim() ? this.prepareChunks(content.text) : [];
+    let uploaded;
+    try {
+      uploaded = await this.wsClient.uploadMedia(buffer, {
+        type: media.type, filename: basename(media.filename || media.filePath),
+      });
+    } catch (error) {
+      const failure = wecomOperationError(error, 'media upload');
+      throw new BridgeError('UPSTREAM_ERROR', 502, `${failure.message}; attachment and caption were not sent`);
+    }
+    if (typeof uploaded?.media_id !== 'string' || !uploaded.media_id.trim()) {
+      throw new BridgeError('UPSTREAM_ERROR', 502, 'WeCom upload returned no media_id; attachment and caption were not sent');
     }
 
-    const fallbackTarget: OutboundTarget = {
-      chatId: options?.fallbackTarget?.chatId ?? ctx.chatId,
-      chatType: options?.fallbackTarget?.chatType ?? ctx.chatType,
+    // Recheck after upload: it may have taken the reply request beyond its TTL.
+    const useReply = ctx && this.replyCache.canUseRespondMsg(ctx);
+    const operation = useReply ? 'aibot_respond_msg' : 'aibot_send_msg';
+    if (useReply) this.replyCache.markRespondMsgUsed(ctx.replyToken);
+    let mediaAck: WsFrame;
+    try {
+      if (!this.wsClient.isConnected) {
+        throw new BridgeError('ADAPTER_DISCONNECTED', 503, 'WeCom disconnected after upload; attachment and caption were not sent');
+      }
+      mediaAck = useReply
+        ? await this.wsClient.replyMedia({ headers: { req_id: ctx.reqId! } }, media.type, uploaded.media_id)
+        : await this.wsClient.sendMediaMessage(target.chatId, media.type, uploaded.media_id);
+      assertWeComAck(mediaAck, operation, useReply ? ctx.reqId : undefined);
+    } catch (error) {
+      if (error instanceof BridgeError && error.code === 'ADAPTER_DISCONNECTED') throw error;
+      const failure = wecomOperationError(error, operation, useReply ? ctx.reqId : undefined);
+      throw new WeComOperationError(`${failure.message}; attachment not confirmed, caption was not sent`, failure.outcome);
+    }
+
+    const deliveryMethods = [operation];
+    const messageIds = [mediaAck.headers.req_id];
+    for (let i = 0; i < captionChunks.length; i++) {
+      try {
+        if (this.chunkDelayMs > 0) await this.sleepFn(this.chunkDelayMs);
+        if (!this.wsClient.isConnected) {
+          throw new BridgeError('ADAPTER_DISCONNECTED', 503, 'WeCom disconnected before caption');
+        }
+        // Keep captions associated with the inbound request while it remains valid.
+        // Media never uses HTTP and never falls back after a send attempt.
+        const result = ctx && this.replyCache.canUseRespondMsg(ctx)
+          ? await this.replyTextWs(ctx, captionChunks[i]!)
+          : await this.sendSingleChunk(target, captionChunks[i]!);
+        deliveryMethods.push(result.deliveryMethod);
+        messageIds.push(result.messageId!);
+      } catch (error) {
+        const failure = error instanceof BridgeError ? error : wecomOperationError(error, 'caption');
+        throw new BridgeError(failure.code, failure.statusCode,
+          `WeCom partial delivery: attachment ACK confirmed, ${i}/${captionChunks.length} caption chunk(s) ACK confirmed; ${failure.message}; do not resend the attachment or confirmed text`);
+      }
+    }
+    return {
+      ok: true, adapter: this.name, chatId: target.chatId, deliveryMethod: operation,
+      messageId: mediaAck.headers.req_id,
+      ...(captionChunks.length ? { chunkCount: deliveryMethods.length, deliveryMethods, messageIds } : {}),
     };
-    return this.sendSingleChunk(fallbackTarget, chunkText);
   }
 
   private async sendSequentialChunks(
@@ -371,7 +467,7 @@ export class WeComAdapter implements IMAdapter {
         msgtype: 'markdown',
         markdown: { content },
       });
-      this.assertAckSuccess(ack, 'aibot_send_msg');
+      assertWeComAck(ack, 'aibot_send_msg');
       return {
         ok: true,
         adapter: this.name,
@@ -380,7 +476,8 @@ export class WeComAdapter implements IMAdapter {
         messageId: ack?.headers?.req_id,
       };
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
+      const failure = wecomOperationError(error, 'aibot_send_msg');
+      const detail = failure.message;
       if (isMultiChunk) {
         this.logger.error('WeCom multi-chunk send failed mid-sequence', {
           chatId: target.chatId,
@@ -389,18 +486,15 @@ export class WeComAdapter implements IMAdapter {
           deliveredChunks: chunkIndex - 1,
           error: detail,
         });
-        const code = error instanceof BridgeError ? error.code : 'UPSTREAM_ERROR';
-        const statusCode = error instanceof BridgeError ? error.statusCode : 502;
+        const code = failure.code;
+        const statusCode = failure.statusCode;
         throw new BridgeError(
           code,
           statusCode,
           `WeCom send failed on chunk ${chunkIndex}/${totalChunks} (${chunkIndex - 1} chunk(s) already delivered): ${detail}`,
         );
       }
-      if (error instanceof BridgeError) {
-        throw error;
-      }
-      throw new BridgeError('UPSTREAM_ERROR', 502, `WeCom send failed: ${detail}`);
+      throw failure;
     }
   }
 
@@ -484,7 +578,7 @@ export class WeComAdapter implements IMAdapter {
       if (result.status === 'rejected') {
         this.logger.error('WeCom inbound listener threw an error', {
           messageId: message.messageId,
-          error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+          error: 'Inbound listener failed',
         });
       }
     }
@@ -528,33 +622,17 @@ export class WeComAdapter implements IMAdapter {
     });
 
     if (!res.ok) {
-      const text = await res.text().catch(() => '');
-      throw new Error(`HTTP ${res.status}${text ? `: ${text.slice(0, 200)}` : ''}`);
+      throw new BridgeError('UPSTREAM_ERROR', 502, `WeCom response_url HTTP ${res.status}`);
     }
 
-    const bodyText = await res.text().catch(() => '');
-    if (bodyText.trim().startsWith('{')) {
-      try {
-        const parsed = JSON.parse(bodyText) as { errcode?: number; errmsg?: string };
-        if (typeof parsed.errcode === 'number' && parsed.errcode !== 0) {
-          throw new Error(`errcode=${parsed.errcode} errmsg=${parsed.errmsg ?? 'unknown'}`);
-        }
-      } catch (err) {
-        if (err instanceof SyntaxError) {
-          return;
-        }
-        throw err;
-      }
+    let parsed: unknown;
+    try {
+      parsed = await res.json();
+    } catch {
+      throw new BridgeError('UPSTREAM_ERROR', 502, 'WeCom response_url returned no valid JSON confirmation');
     }
-  }
-
-  private assertAckSuccess(ack: WsFrame | undefined, operation: string): void {
-    if (ack && typeof ack.errcode === 'number' && ack.errcode !== 0) {
-      throw new BridgeError(
-        'UPSTREAM_ERROR',
-        502,
-        `WeCom ${operation} rejected with errcode=${ack.errcode}: ${ack.errmsg ?? 'unknown error'}`,
-      );
+    if (!parsed || typeof parsed !== 'object' || !('errcode' in parsed) || parsed.errcode !== 0) {
+      throw new BridgeError('UPSTREAM_ERROR', 502, 'WeCom response_url did not explicitly confirm errcode=0');
     }
   }
 

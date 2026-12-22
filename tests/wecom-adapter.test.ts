@@ -8,8 +8,9 @@ import {
 } from '../src/adapters/wecom/index.js';
 import { AppLogger } from '../src/logger.js';
 import { utf8ByteLength } from '../src/utils/markdown-chunker.js';
+import { MockWeComMediaMethods } from './helpers/wecom-ws.js';
 
-class MockWeComWsClient implements WeComWsClientLike {
+class MockWeComWsClient extends MockWeComMediaMethods implements WeComWsClientLike {
   isConnected = false;
   connectCalls = 0;
   disconnectCalls = 0;
@@ -284,7 +285,7 @@ describe('WeComAdapter', () => {
     expect(adapter.status().state).toBe('stopped');
   });
 
-  it('uses 3-tier reply fallback: response_url -> aibot_respond_msg -> aibot_send_msg', async () => {
+  it('prefers contextual WS replies, then HTTP on rejection, then the original chat on expiry', async () => {
     const mockWs = new MockWeComWsClient();
     let now = 1_000_000;
     const fetchCalls: Array<{ url: string; body: string }> = [];
@@ -332,27 +333,31 @@ describe('WeComAdapter', () => {
     await vi.waitFor(() => expect(received).toHaveLength(1));
     const token1 = received[0]!.replyToken;
 
-    // Tier 1: response_url succeeds on first reply
+    // Tier 1: contextual WS succeeds without touching response_url.
     const res1 = await adapter.reply(token1, { text: 'first reply' });
-    expect(res1.deliveryMethod).toBe('response_url');
-    expect(fetchCalls).toHaveLength(1);
-    expect(JSON.parse(fetchCalls[0]!.body)).toEqual({
-      msgtype: 'markdown',
-      markdown: { content: 'first reply' },
-    });
+    expect(res1.deliveryMethod).toBe('aibot_respond_msg');
+    expect(fetchCalls).toHaveLength(0);
 
-    // Tier 2: second reply with same token falls back to aibot_respond_msg (response_url already used)
+    // SDK supports repeated replies on the inbound req_id while it remains valid.
     const res2 = await adapter.reply(token1, { text: 'second reply' });
     expect(res2.deliveryMethod).toBe('aibot_respond_msg');
-    expect(mockWs.replyStreamCalls).toHaveLength(1);
-    expect(mockWs.replyStreamCalls[0]).toMatchObject({
+    expect(mockWs.replyStreamCalls).toHaveLength(2);
+    expect(mockWs.replyStreamCalls[1]).toMatchObject({
       reqId: 'req-ctx-1',
       content: 'second reply',
       finish: true,
     });
 
-    // Tier 3: third reply with same token falls back to proactive aibot_send_msg
-    const res3 = await adapter.reply(token1, { text: 'third reply' });
+    // A definitive negative ACK permits the single-use HTTP compatibility fallback.
+    mockWs.replyStreamImpl = async (frame) => {
+      throw { headers: frame.headers, errcode: 40008, errmsg: 'rejected' };
+    };
+    expect((await adapter.reply(token1, { text: 'HTTP reply' })).deliveryMethod).toBe('response_url');
+    expect(fetchCalls).toHaveLength(1);
+    expect(JSON.parse(fetchCalls[0]!.body).markdown.content).toBe('HTTP reply');
+    // Expiry sends to the cached original chat, even if an alternate fallback is supplied.
+    now += 11_000;
+    const res3 = await adapter.reply(token1, { text: 'third reply' }, { fallbackTarget: { chatId: 'wrong-chat' } });
     expect(res3.deliveryMethod).toBe('aibot_send_msg');
     expect(mockWs.sendMessageCalls).toHaveLength(1);
     expect(mockWs.sendMessageCalls[0]).toEqual({
@@ -403,8 +408,9 @@ describe('WeComAdapter', () => {
     expect(resFallback.chatId).toBe('u2');
   });
 
-  it('falls back to WS when response_url returns non-zero errcode or HTTP error, and surfaces disconnect/upstream errors', async () => {
+  it('falls back to proactive WS after a rejected contextual reply and HTTP error, and surfaces disconnect/upstream errors', async () => {
     const mockWs = new MockWeComWsClient();
+    mockWs.replyStreamImpl = async (frame) => { throw { headers: frame.headers, errcode: 40008 }; };
     const fetchMock: typeof fetch = async () =>
       new Response(JSON.stringify({ errcode: 40008, errmsg: 'invalid response_url' }), {
         status: 200,
@@ -441,7 +447,7 @@ describe('WeComAdapter', () => {
     await vi.waitFor(() => expect(received).toHaveLength(1));
 
     const result = await adapter.reply(received[0]!.replyToken, { text: 'fallback answer' });
-    expect(result.deliveryMethod).toBe('aibot_respond_msg');
+    expect(result.deliveryMethod).toBe('aibot_send_msg');
 
     // Upstream non-zero ack on sendMessage
     mockWs.sendMessageImpl = async () => ({
@@ -547,7 +553,7 @@ describe('WeComAdapter', () => {
     });
   });
 
-  it('sends chunk 1 via response_url (or aibot_respond_msg fallback) and chunks 2..N sequentially via aibot_send_msg on reply()', async () => {
+  it('sends chunk 1 via contextual WS (or HTTP fallback) and chunks 2..N sequentially via proactive WS', async () => {
     const mockWs = new MockWeComWsClient();
     const fetchCalls: Array<{ url: string; content: string }> = [];
     let failResponseUrl = false;
@@ -614,28 +620,28 @@ describe('WeComAdapter', () => {
       ...Array.from({ length: 6 }, (_, i) => `| 2026-12-0${i + 1} | ${i + 3} 条 | 中文统计报告条目_${i + 1} |`),
     ].join('\n');
 
-    // Case 1: chunk 1 via response_url, chunks 2..N via aibot_send_msg
+    // Case 1: chunk 1 via contextual WS, chunks 2..N via aibot_send_msg.
     emitInbound('m-multi-1', 'req-multi-1', 'https://qyapi.weixin.qq.com/resp/1');
     await vi.waitFor(() => expect(received).toHaveLength(1));
 
     const res1 = await adapter.reply(received[0]!.replyToken, { text: longReport });
     expect(res1.chunkCount).toBeGreaterThan(1);
-    expect(fetchCalls).toHaveLength(1);
-    expect(mockWs.replyStreamCalls).toHaveLength(0);
+    expect(fetchCalls).toHaveLength(0);
+    expect(mockWs.replyStreamCalls).toHaveLength(1);
     expect(mockWs.sendMessageCalls).toHaveLength(res1.chunkCount! - 1);
-    expect(res1.deliveryMethod).toBe('response_url');
+    expect(res1.deliveryMethod).toBe('aibot_respond_msg');
     expect(res1.deliveryMethods).toEqual([
-      'response_url',
+      'aibot_respond_msg',
       ...Array(res1.chunkCount! - 1).fill('aibot_send_msg'),
     ]);
     expect(res1.messageIds).toEqual(
-      Array.from({ length: res1.chunkCount! - 1 }, (_, i) => `ws-msg-${i + 1}`),
+      ['req-multi-1', ...Array.from({ length: res1.chunkCount! - 1 }, (_, i) => `ws-msg-${i + 1}`)],
     );
     expect(sleepCalls).toEqual(Array(res1.chunkCount! - 1).fill(50));
-    expect(utf8ByteLength(fetchCalls[0]!.content)).toBeLessThanOrEqual(180);
+    expect(utf8ByteLength(mockWs.replyStreamCalls[0]!.content)).toBeLessThanOrEqual(180);
 
-    // Case 2: response_url fails -> chunk 1 via aibot_respond_msg, chunks 2..N via aibot_send_msg
-    failResponseUrl = true;
+    // Case 2: contextual WS is explicitly rejected -> HTTP confirms chunk 1.
+    mockWs.replyStreamImpl = async (frame) => { throw { headers: frame.headers, errcode: 40008 }; };
     mockWs.sendMessageCalls.length = 0;
     fetchCalls.length = 0;
     sleepCalls.length = 0;
@@ -646,16 +652,15 @@ describe('WeComAdapter', () => {
 
     const res2 = await adapter.reply(received[1]!.replyToken, { text: longReport });
     expect(fetchCalls).toHaveLength(1);
-    expect(mockWs.replyStreamCalls).toHaveLength(1);
-    expect(mockWs.replyStreamCalls[0]?.reqId).toBe('req-multi-2');
+    expect(mockWs.replyStreamCalls).toHaveLength(2);
+    expect(mockWs.replyStreamCalls[1]?.reqId).toBe('req-multi-2');
     expect(mockWs.sendMessageCalls).toHaveLength(res2.chunkCount! - 1);
-    expect(res2.deliveryMethod).toBe('aibot_respond_msg');
+    expect(res2.deliveryMethod).toBe('response_url');
     expect(res2.deliveryMethods).toEqual([
-      'aibot_respond_msg',
+      'response_url',
       ...Array(res2.chunkCount! - 1).fill('aibot_send_msg'),
     ]);
     expect(res2.messageIds).toEqual([
-      'req-multi-2',
       ...Array.from({ length: res2.chunkCount! - 1 }, (_, i) => `ws-msg-${i + 1}`),
     ]);
 

@@ -28,10 +28,11 @@ flowchart LR
 
 - **No public IP, domain, or manual AES decryption**: Uses `@wecom/aibot-node-sdk` (`BotID` + `Secret` over WebSocket long-connection mode).
 - **3-tier WeCom reply fallback & multi-chunk delivery**:
-  1. `response_url` (temporary HTTP callback URL, single-use within TTL)
-  2. `aibot_respond_msg` (`wsClient.replyStream(..., true)` using the inbound `req_id`)
-  3. `aibot_send_msg` (`wsClient.sendMessage(chatId, ...)` proactive fallback when contextual channels expire or have already been used)
+  1. `aibot_respond_msg` (`wsClient.replyStream(..., true)` using the inbound `req_id`, reusable within its TTL)
+  2. `response_url` (single-use HTTP compatibility fallback; succeeds only with JSON `errcode: 0`)
+  3. `aibot_send_msg` (`wsClient.sendMessage(chatId, ...)` proactive fallback to the cached original chat)
   - When a long message splits into multiple chunks, chunk 1 uses the 3-tier reply chain above and continuation chunks (`2..N`) are sent sequentially via `aibot_send_msg` (preserving order and returning `chunkCount`, `deliveryMethods`, and `messageIds` metadata).
+- **Native WeCom files and images**: Uploads local media with the official SDK, then uses contextual `replyMedia` or proactive `sendMediaMessage` over WebSocket. Captions follow only after the attachment ACK. Missing or uncertain WS ACKs fail without automatic resends; partial failures identify confirmed parts. An ACK confirms provider acceptance, not recipient receipt. See [delivery and operations notes](docs/wecom-native-delivery.md).
 - **Table-safe UTF-8 Markdown chunking**: Automatically splits outbound Markdown exceeding WeCom's UTF-8 byte ceiling (default `4000` bytes, safely under WeCom's `4096`-byte limit—critical for CJK characters at 3 bytes each). Keeps small tables intact, splits oversized tables strictly at row boundaries while repeating the header + separator row in every continuation chunk, closes/reopens fenced code blocks across chunks, avoids dangling headings/orphan headers, and safely splits oversized single lines on valid UTF-8 grapheme/codepoint boundaries.
 - **Adapter Registry (`src/adapters/`)**: Clean `IMAdapter` interface and `AdapterRegistry` allow adding future adapters (e.g., personal WeChat) without touching the webhook forwarder, chat store, or MCP tools.
 - **Orca-friendly flat webhook payload**: Top-level JSON fields (`adapter`, `chat_id`, `chat_type`, `sender_id`, `reply_token`, `text`, `message_id`, `subject`) work directly with Orca's `webhook.call` `where=`, `pick=`, and `subject-from=` filters.
